@@ -16,7 +16,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
@@ -353,8 +354,12 @@ def main(host: str, port: int, mode: str, backend: str | None) -> None:
         )
         import uvicorn
 
-        app = server.build()
-        app.add_event_handler("shutdown", renderers.aclose)
+        @asynccontextmanager
+        async def lifespan(_app: Any) -> AsyncIterator[None]:
+            yield
+            await renderers.aclose()
+
+        app = server.build(lifespan=lifespan)
         app.add_middleware(
             CORSMiddleware,
             allow_origin_regex=r"http://localhost:\d+",

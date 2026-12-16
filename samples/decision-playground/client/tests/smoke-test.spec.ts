@@ -622,7 +622,7 @@ describe('a2ui-shell layout and inspector integration', () => {
     const path = await import('node:path');
     const schemaPath = path.resolve(
       process.cwd(),
-      '../../../../specification/v1_0/json/renderer_to_agent.json',
+      '../../../third_party/a2ui/specification/v1_0/json/renderer_to_agent.json',
     );
     const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf-8')) as {
       minProperties: number;

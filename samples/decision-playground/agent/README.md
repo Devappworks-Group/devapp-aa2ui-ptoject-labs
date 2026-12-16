@@ -9,7 +9,7 @@ A chat-style sample agent for trying out the standalone A2UI decision-model capa
 - `rpc`: renders interactive forms whose submit buttons invoke `callAgentFunction` against `build_predicate_agent_functions` (guarded by `SessionRateLimiter`) and return `agentFunctionResponse` verdicts inline without clearing the form surface.
 - `express` and `direct`: LLM baselines using `ExpressFormat` and `DirectJsonFormat`, plus `/compare` to run `cascade`, `express`, and `direct` side by side on the same prompt.
 
-When opened in the standalone Lit playground client (`samples/client/lit/decision_playground`), clickable `Mode` and `Backend` pills appear in the header, and the split-screen `<playground-inspector>` renders a four-stage waterfall of the decision batch, per-question probabilities, and synthesized A2UI v1.0 wire messages.
+When opened in the standalone Lit playground client ([client](../client/README.md)), clickable `Mode` and `Backend` pills appear in the header, and the split-screen `<playground-inspector>` renders a four-stage waterfall of the decision batch, per-question probabilities, and synthesized A2UI v1.0 wire messages.
 
 ## Prerequisites
 
@@ -22,7 +22,7 @@ When opened in the standalone Lit playground client (`samples/client/lit/decisio
 Use [`run.sh`](run.sh) with a preset name (`mock`, `gemini`, `jev`, `step0`, `systemone`, `cascade`, `binder`, `rpc`, `express`, or `direct`; switch to `gated` or `prose` at runtime via `/mode gated` or `/mode prose`):
 
 ```bash
-cd samples/agent/adk/decision_playground
+cd samples/decision-playground/agent
 
 ./run.sh mock       # offline heuristic backend in cascade mode (no API key needed)
 ./run.sh gemini     # Google Gemini Decisions API (/v1beta/decisions, gemini-decision-1)
@@ -37,8 +37,8 @@ The server listens on `http://localhost:10010` by default (`--port` overrides it
 ## Running the Lit playground client
 
 ```bash
-cd samples/client/lit/decision_playground
-yarn build
+cd samples/decision-playground/client
+yarn install
 yarn dev
 ```
 

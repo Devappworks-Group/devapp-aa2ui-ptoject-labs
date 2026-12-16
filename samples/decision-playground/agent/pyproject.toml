@@ -19,15 +19,14 @@ description = "Interactive playground for A2UI decision cascade, tool pointer bi
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "a2a-sdk[http-server]>=0.3.0",
+    "a2a-sdk[http-server]>=0.3.0,<0.4.0",
     "click>=8.1.8",
     "google-adk>=1.28.1",
     "google-genai>=1.27.0",
     "python-dotenv>=1.1.0",
-    "a2ui-a2a",
-    "a2ui-agent-experimental",
-    "a2ui-agent-sdk",
-    "a2ui-decision-adapters",
+    "a2ui-a2a>=0.5.0",
+    "a2ui-agent-experimental>=0.2.0",
+    "a2ui-agent-sdk>=0.14.1",
     "httpx>=0.27.0",
     "uvicorn>=0.40.0",
 ]
@@ -39,15 +38,13 @@ packages = ["."]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.hatch.metadata]
-allow-direct-references = true
-
 [[tool.uv.index]]
 url = "https://pypi.org/simple"
 default = true
 
-[tool.uv.sources]
-a2ui-a2a = { workspace = true }
-a2ui-agent-experimental = { workspace = true }
-a2ui-agent-sdk = { workspace = true }
-a2ui-decision-adapters = { workspace = true }
+[dependency-groups]
+dev = ["pytest>=8.0", "pytest-asyncio>=1.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"

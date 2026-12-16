@@ -33,6 +33,5 @@
     "noUnusedLocals": false,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
-  },
-  "references": [{"path": "../../../../typescript/renderers/lit"}]
+  }
 }
