@@ -23,7 +23,7 @@ const isCi = Boolean(process.env['CI']);
  * (`:8788`), the scripted agent (`:10008`, no model, deterministic replies)
  * and the Vite dev server of this chat host (`:5173`). Each is started here
  * unless it is already listening, which lets a developer keep `yarn dev`
- * running; CI (`community_code.yml`) builds the MCP server and syncs the
+ * running; CI (`presubmit-mcp-samples.yml`) builds the MCP server and syncs the
  * agent before `yarn test:e2e`.
  */
 export default defineConfig({
@@ -45,7 +45,7 @@ export default defineConfig({
   ],
   webServer: [
     {
-      command: 'yarn workspace a2ui-kanban-mcp-server start',
+      command: 'cd ../mcp-server && yarn start',
       port: 8788,
       reuseExistingServer: true,
       timeout: 120_000,

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import sys
 from pathlib import Path
@@ -46,7 +47,7 @@ from kanban_mcp import (  # noqa: E402
     find_task_by_title,
 )
 from scripted import ScriptedKanbanAgent  # noqa: E402
-from turns import TurnInput  # noqa: E402
+from turns import TURN_FAILED_TEXT, TurnInput, TurnOutput  # noqa: E402
 
 APP_HTML = "<!doctype html><html><body>board</body></html>"
 
@@ -442,6 +443,31 @@ async def test_gemini_build_tools_emits_a2ui_messages(mcp: FakeKanbanMcp):
     assert "board" in custom_components["root"]["children"]
 
 
+async def test_gemini_agent_runs_one_turn_at_a_time_per_session(mcp: FakeKanbanMcp):
+    gemini = _agent_module.GeminiKanbanAgent(mcp, "gemini-flash-lite-latest")
+    running: list[str] = []
+    snapshots: list[tuple[str, ...]] = []
+
+    async def run_turn(turn: TurnInput) -> TurnOutput:
+        running.append(turn.session_id)
+        snapshots.append(tuple(sorted(running)))
+        await asyncio.sleep(0.01)
+        running.remove(turn.session_id)
+        return TurnOutput(texts=[turn.text])
+
+    gemini._run = run_turn
+    outputs = await asyncio.gather(
+        gemini.run(TurnInput(session_id="a", text="one")),
+        gemini.run(TurnInput(session_id="a", text="two")),
+        gemini.run(TurnInput(session_id="b", text="three")),
+    )
+
+    assert [output.texts for output in outputs] == [["one"], ["two"], ["three"]]
+    # Session "a" never runs two turns at once, while session "b" runs beside it.
+    assert all(snapshot.count("a") <= 1 for snapshot in snapshots)
+    assert ("a", "b") in snapshots
+
+
 async def test_scripted_agent_updates_surface_layouts(agent: ScriptedKanbanAgent):
     # Calling a layout intent before show_board opens the full surface with that layout.
     initial = await agent.run(
@@ -477,3 +503,145 @@ def test_turn_prompt_includes_user_move_guidance():
     )
     assert "The user already moved this card directly in the board UI" in prompt
     assert "Do NOT call move_task" in prompt
+
+
+def _tool_context(session_id: str, state: dict[str, Any]) -> Any:
+    class FakeSession:
+        id = session_id
+
+    class FakeToolContext:
+        session = FakeSession()
+
+    context = FakeToolContext()
+    context.state = state
+    return context
+
+
+def _created_surfaces(messages: list[dict[str, Any]]) -> int:
+    return sum(1 for message in messages if "createSurface" in message)
+
+
+async def test_gemini_tools_run_one_board_action_at_a_time_per_session(
+    mcp: FakeKanbanMcp,
+):
+    emitted: dict[str, list[dict[str, Any]]] = {}
+    tools = {
+        fn.__name__: fn
+        for fn in build_tools(
+            BoardActions(mcp),
+            lambda session_id, messages: emitted.setdefault(session_id, []).extend(
+                messages
+            ),
+        )
+    }
+    state: dict[str, Any] = {}
+    # Two parallel tool calls of one model step: only one of them opens the surface.
+    await asyncio.gather(
+        tools["show_board"](_tool_context("same", state)),
+        tools["move_task"]("t2", "todo", _tool_context("same", state)),
+    )
+    assert _created_surfaces(emitted["same"]) == 1
+
+
+async def test_gemini_tools_do_not_wait_for_other_sessions(mcp: FakeKanbanMcp):
+    gate = asyncio.Event()
+    answer = mcp.call_tool
+    calls = 0
+
+    async def stall_first_call(name: str, arguments: dict[str, Any]) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await gate.wait()
+        return await answer(name, arguments)
+
+    mcp.call_tool = stall_first_call  # type: ignore[method-assign]
+    tools = {
+        fn.__name__: fn
+        for fn in build_tools(BoardActions(mcp), lambda session_id, messages: None)
+    }
+    stalled = asyncio.create_task(tools["show_board"](_tool_context("slow", {})))
+    await asyncio.sleep(0)
+
+    other = await asyncio.wait_for(
+        tools["show_board"](_tool_context("other", {})), timeout=1
+    )
+
+    assert other["status"] == "The board is now displayed to the user."
+    assert not stalled.done()
+    gate.set()
+    await stalled
+
+
+async def test_scripted_agent_runs_one_turn_at_a_time_per_session(
+    agent: ScriptedKanbanAgent,
+):
+    outputs = await asyncio.gather(
+        agent.run(TurnInput(session_id="s1", text="show the board")),
+        agent.run(TurnInput(session_id="s1", text="show the board")),
+    )
+    assert sum(_created_surfaces(output.a2ui_messages) for output in outputs) == 1
+
+
+class FailingRunner:
+    """Stands in for the ADK runner: a tool emits messages, then the model fails."""
+
+    def __init__(self, gemini: Any, messages: list[dict[str, Any]]):
+        self._gemini = gemini
+        self._messages = messages
+
+    async def run_async(self, *, session_id: str, **_: Any):
+        if self._messages:
+            self._gemini._pending_messages.setdefault(session_id, []).extend(
+                self._messages
+            )
+        raise RuntimeError("model unavailable")
+        yield  # pragma: no cover - makes this an async generator
+
+
+async def test_gemini_turn_failure_still_sends_the_surface(mcp: FakeKanbanMcp):
+    gemini = _agent_module.GeminiKanbanAgent(mcp, "gemini-flash-lite-latest")
+    opened = [{"version": "v1.0", "createSurface": {"surfaceId": SURFACE_ID}}]
+    gemini._runner = FailingRunner(gemini, opened)
+
+    output = await gemini.run(TurnInput(session_id="s1", text="show the board"))
+
+    assert output.a2ui_messages == opened
+    assert output.texts == [TURN_FAILED_TEXT]
+    assert gemini._pending_messages == {}
+
+
+async def test_gemini_turn_failure_without_messages_raises(mcp: FakeKanbanMcp):
+    gemini = _agent_module.GeminiKanbanAgent(mcp, "gemini-flash-lite-latest")
+    gemini._runner = FailingRunner(gemini, [])
+
+    with pytest.raises(RuntimeError, match="model unavailable"):
+        await gemini.run(TurnInput(session_id="s1", text="hello"))
+
+
+async def test_update_surface_layout_returns_errors_to_the_model(mcp: FakeKanbanMcp):
+    emitted: dict[str, list[dict[str, Any]]] = {}
+    tools = {
+        fn.__name__: fn
+        for fn in build_tools(
+            BoardActions(mcp),
+            lambda session_id, messages: emitted.setdefault(session_id, []).extend(
+                messages
+            ),
+        )
+    }
+    context = _tool_context("s1", {})
+
+    invalid = await tools["update_surface_layout"](
+        context,
+        components_json='[{"id": "root", "component": "Column", "spacing": 4}]',
+    )
+    not_a_list = await tools["update_surface_layout"](
+        context, components_json='{"id": "root"}'
+    )
+
+    assert "spacing" in invalid["error"]
+    assert not_a_list == {"error": "components_json must be a JSON array."}
+    # Nothing reached the surface, so the model can fix the layout and retry.
+    assert emitted == {}
+    assert mcp.calls == []

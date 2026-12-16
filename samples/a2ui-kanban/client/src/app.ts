@@ -22,7 +22,6 @@
  */
 
 import {Context} from '@a2ui/lit';
-import {renderMarkdown} from '@a2ui/markdown-it';
 import {provide} from '@lit/context';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -37,6 +36,7 @@ import {
   type DebugDirection,
   type DebugPanelId,
 } from './host.js';
+import {renderMarkdownWithoutImages} from './markdown.js';
 
 function defaultMcpHost(): string {
   if (typeof window !== 'undefined' && window.location.hostname) {
@@ -59,12 +59,30 @@ const SUGGESTIONS = [
   'Wrap the board in cards layout',
 ];
 
+/**
+ * A backend URL from the query string, `VITE_<NAME>`, or `fallback`. A link can
+ * set only a local URL: the agent gets every chat turn, and its replies can
+ * call tools on the MCP server.
+ */
 function envUrl(name: string, fallback: string): string {
   const fromQuery = new URLSearchParams(window.location.search).get(name);
   const fromEnv = (import.meta as unknown as {env?: Record<string, string | undefined>}).env?.[
     `VITE_${name.toUpperCase()}`
   ];
-  return fromQuery ?? fromEnv ?? fallback;
+  return (fromQuery !== null && isLocalUrl(fromQuery) ? fromQuery : null) ?? fromEnv ?? fallback;
+}
+
+/** Whether `value` is an http(s) URL on this machine or on the page's own host. */
+export function isLocalUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      ['localhost', '127.0.0.1', '[::1]', window.location.hostname].includes(url.hostname)
+    );
+  } catch {
+    return false;
+  }
 }
 
 const DEFAULT_CHAT_WIDTH = 360;
@@ -143,7 +161,7 @@ function clamp(value: number, min: number, max: number): number {
 export class KanbanChat extends LitElement {
   @provide({context: Context.markdown})
   readonly markdownRenderer = (value: string, options?: unknown) =>
-    Promise.resolve(renderMarkdown(value, options as never));
+    renderMarkdownWithoutImages(value, options as never);
 
   @state() private accessor draft = '';
   @state() private accessor version = 0;
@@ -164,6 +182,7 @@ export class KanbanChat extends LitElement {
   private readonly agentUrl = envUrl('agent_url', DEFAULT_AGENT_URL);
   private detachDebugger: (() => void) | null = null;
   private detachResizeListeners: (() => void) | null = null;
+  private mcpClient: Client | null = null;
 
   readonly host = new KanbanHost({
     agent: new A2aAgentClient(this.agentUrl, {
@@ -172,6 +191,7 @@ export class KanbanChat extends LitElement {
     getMcpClientForTool: singleServerResolver(async () => {
       const client = new Client({name: 'a2ui-kanban-chat', version: '1.0.0'});
       await client.connect(new StreamableHTTPClientTransport(new URL(this.mcpUrl)));
+      this.mcpClient = client;
       return client;
     }),
     onChange: () => {
@@ -186,12 +206,18 @@ export class KanbanChat extends LitElement {
     }
   }
 
+  /** The element is the whole app, so leaving the DOM tears down its connections. */
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.detachDebugger?.();
     this.detachDebugger = null;
     this.detachResizeListeners?.();
-    this.detachResizeListeners = null;
+    const client = this.mcpClient;
+    this.mcpClient = null;
+    client?.close().catch((error: unknown) => {
+      console.error('Failed to close the MCP client:', error);
+    });
+    this.host.processor.dispose();
   }
 
   static override styles = css`
@@ -791,18 +817,20 @@ export class KanbanChat extends LitElement {
     };
 
     const stopResize = () => {
-      this.activeResizer = null;
       this.detachResizeListeners?.();
-      this.detachResizeListeners = null;
     };
 
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', stopResize);
     window.addEventListener('pointercancel', stopResize);
+    // Every way a resize ends comes through here: pointerup, another resize
+    // starting, or the element leaving the DOM.
     this.detachResizeListeners = () => {
+      this.activeResizer = null;
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', stopResize);
       window.removeEventListener('pointercancel', stopResize);
+      this.detachResizeListeners = null;
     };
   }
 
@@ -1048,18 +1076,20 @@ export class KanbanChat extends LitElement {
     };
 
     const stopResize = () => {
-      this.activeSectionResizer = null;
       this.detachResizeListeners?.();
-      this.detachResizeListeners = null;
     };
 
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', stopResize);
     window.addEventListener('pointercancel', stopResize);
+    // Every way a resize ends comes through here: pointerup, another resize
+    // starting, or the element leaving the DOM.
     this.detachResizeListeners = () => {
+      this.activeSectionResizer = null;
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', stopResize);
       window.removeEventListener('pointercancel', stopResize);
+      this.detachResizeListeners = null;
     };
   }
 

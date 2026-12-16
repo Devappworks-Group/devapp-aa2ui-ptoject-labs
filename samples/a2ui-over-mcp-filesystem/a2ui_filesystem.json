@@ -12,18 +12,18 @@
       "surfaceId": "fs-browser",
       "value": {
         "entries": [],
-        "entries_title": "Loading your home directory",
+        "entries_title": "Loading the shared directory",
         "viewer_title": "No file open",
         "currentFile": {
           "text": "Choose a file on the left to read it."
         },
         "expr": {
-          "list": "{dir: dir, rows: rows[?@ != null]} | {\n  \"/dir\": dir,\n  \"/row_base\": join('', [dir, '/']),\n  \"/entries\": rows[*].{\n    name: [1],\n    size: [2] || '',\n    icon: ([0] == 'DIR' && 'folder') || 'attachFile',\n    tool: ([0] == 'DIR' && 'list_directory_with_sizes') || 'read_text_file',\n    target: ([0] == 'DIR' && '/listing') || '/currentFile',\n    kind: ([0] == 'DIR' && 'dir') || 'file',\n    pattern: ([0] == 'DIR' && '^\\[(DIR|FILE)\\] ([^.\\s](?: ?\\S)*)(?:  +(?:([0-9.]+ [A-Za-z]+) *)?)?$') || '^(.*)$'\n  },\n  \"/entries_title\": join('', [\n    to_string(length(rows)),\n    (length(rows) == `1` && ' entry') || ' entries'\n  ]),\n  \"/viewer_title\": (dir == '~' && 'Home Directory (~)') || dir,\n  \"/currentFile\": {text: 'Choose a file on the left to read it.'}\n}",
-          "read": "{\"/viewer_title\": dir}",
+          "list": "{dir: dir, rows: rows[?@ != null]} | {\n  \"/dir\": dir,\n  \"/row_base\": (ends_with(dir, '/') && dir) || join('', [dir, '/']),\n  \"/entries\": rows[*].{\n    name: [1],\n    size: [2] || '',\n    icon: ([0] == 'DIR' && 'folder') || 'attachFile',\n    tool: ([0] == 'DIR' && 'list_directory_with_sizes') || 'read_text_file',\n    target: ([0] == 'DIR' && '/listing') || '/currentFile',\n    kind: ([0] == 'DIR' && 'dir') || 'file',\n    pattern: ([0] == 'DIR' && '^\\[(DIR|FILE)\\] ([^.\\s](?: ?\\S)*)(?:  +(?:([0-9.]+ [A-Za-z]+) *)?)?$') || '^(.*)$'\n  },\n  \"/entries_title\": join('', [\n    to_string(length(rows)),\n    (length(rows) == `1` && ' entry') || ' entries'\n  ]),\n  \"/viewer_title\": (dir == '.' && 'Shared directory (.)') || dir,\n  \"/currentFile\": {text: 'Choose a file on the left to read it.'}\n}",
+          "read": "`{}`",
           "search": "{\n  dir: dir,\n  pattern: pattern,\n  hits: rows[*][0] | [?@ != '' && !contains(@, 'No matches')]\n} | {\n  \"/dir\": dir,\n  \"/row_base\": '',\n  \"/entries\": hits[*].{\n    name: @,\n    size: '',\n    icon: 'attachFile',\n    tool: 'read_text_file',\n    target: '/currentFile',\n    kind: 'file',\n    pattern: '^(.*)$'\n  },\n  \"/entries_title\": join('', [\n    'Search: ',\n    to_string(length(hits)),\n    (length(hits) == `1` && ' match') || ' matches',\n    ' in `', dir, '`'\n  ]),\n  \"/viewer_title\": join('', ['Search in ', dir]),\n  \"/currentFile\": {text: (length(hits) > `0` && join('', [\n    'Found ',\n    to_string(length(hits)),\n    (length(hits) == `1` && ' match') || ' matches',\n    ' for glob `', pattern, '` in `', dir, '`. Select a file on the left to read it.'\n  ])) || join('', ['No matches found for glob `', pattern, '` in `', dir, '`.'])}\n}"
         },
-        "dir": "~",
-        "row_base": "~/",
+        "dir": ".",
+        "row_base": "./",
         "search_pattern": "**/*.md"
       }
     }
@@ -176,7 +176,7 @@
                         "@call": "transformData",
                         "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
                         "args": {
-                          "jmespath": "(length(@) > `1` && (join('/', [:-1]) || '/')) || [0]",
+                          "jmespath": "(length(@) > `2` && @[-1] == '' && [:-1] || @) | (length(@) > `1` && (join('/', [:-1]) || '/')) || [0]",
                           "data": {
                             "@call": "split",
                             "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
@@ -212,7 +212,7 @@
                                           "@call": "transformData",
                                           "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
                                           "args": {
-                                            "jmespath": "(length(@) > `1` && (join('/', [:-1]) || '/')) || [0]",
+                                            "jmespath": "(length(@) > `2` && @[-1] == '' && [:-1] || @) | (length(@) > `1` && (join('/', [:-1]) || '/')) || [0]",
                                             "data": {
                                               "@call": "split",
                                               "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
@@ -265,7 +265,7 @@
                       "@path": "/expr/list"
                     },
                     "data": {
-                      "dir": "~",
+                      "dir": ".",
                       "rows": {
                         "@call": "regexCapture",
                         "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
@@ -285,7 +285,7 @@
                                     "args": {
                                       "name": "list_directory_with_sizes",
                                       "arguments": {
-                                        "path": "~"
+                                        "path": "."
                                       }
                                     }
                                   }
@@ -559,9 +559,13 @@
           "id": "viewer_title",
           "component": "Text",
           "text": {
-            "@call": "formatString",
+            "@call": "transformData",
+            "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
             "args": {
-              "value": "##### ${/viewer_title}"
+              "jmespath": "join('', ['##### ', currentFile.toolInput.path || viewer_title])",
+              "data": {
+                "@path": "/"
+              }
             }
           }
         },

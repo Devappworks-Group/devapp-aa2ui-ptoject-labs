@@ -291,6 +291,50 @@ describe('board app over the MCP Apps protocol', () => {
     expect(host.messages.length).toBe(0);
   });
 
+  it('D: a refused move does not roll back a board that arrived while it was pending', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    host.bridge.oncalltool = async () => {
+      await gate;
+      return {content: [{type: 'text', text: 'Unknown task id'}], isError: true};
+    };
+    const pending = boardApp.move('t1', 'done');
+    const newer = moveCard(seedBoard(), 't3', 'review');
+    await host.sendBoardUpdate(newer);
+    await waitFor(
+      () => boardApp.state().board?.columns[2].cards.some(card => card.id === 't3') ?? false,
+      'the host board replaces the optimistic one',
+    );
+    release();
+    await pending;
+    expect(boardApp.state().board).toEqual(newer);
+  });
+
+  it('D: an older move answered last does not overwrite a newer move', async () => {
+    const releases: Array<() => void> = [];
+    let current = seedBoard();
+    // The server puts each moved card first, so its answer differs from the
+    // optimistic board, which appends it.
+    host.bridge.oncalltool = async params => {
+      const args = params.arguments ?? {};
+      current = moveCard(current, args['taskId'] as string, args['toColumn'] as string, 0);
+      const answer = current;
+      await new Promise<void>(resolve => releases.push(resolve));
+      return {
+        content: [{type: 'text', text: JSON.stringify(answer)}],
+        structuredContent: answer as unknown as Record<string, unknown>,
+      };
+    };
+    const first = boardApp.move('t1', 'done');
+    const second = boardApp.move('t3', 'review');
+    await waitFor(() => releases.length === 2, 'both move_task calls reach the server');
+    releases[1]();
+    await second;
+    releases[0]();
+    await first;
+    expect(boardApp.state().board).toEqual(current);
+  });
+
   it('D: the split button posts the card as a split request', async () => {
     await boardApp.split(seedBoard().columns[0].cards[0]);
     await waitFor(() => host.messages.length === 1, 'ui/message for the split request');

@@ -16,41 +16,51 @@ An A2UI mini-app can deliver interactive functionality to any host that supports
 
 ## Run it
 
-Run these commands from `samples/community`:
+Run these commands from `samples/a2ui-over-mcp-filesystem`:
 
 ```bash
 yarn install
-yarn workspace a2ui-over-mcp-filesystem run dev
+yarn dev
 ```
 
-Open http://localhost:5174. The page opens on your home directory. Click a
-directory row to list it, click a file row to read it, or run a `search_files`
-glob below the current directory.
+Open http://localhost:5174. The page opens on the
+[sample-files](sample-files) folder of this sample. Click a directory row to
+list it, click a file row to read it, or run a `search_files` glob below the
+current directory.
 
 One command starts both halves of the demo:
 
-- `mcp-proxy` runs `@modelcontextprotocol/server-filesystem` over `~` and
-  relays it over Streamable HTTP on `127.0.0.1:8787`.
+- `mcp-proxy` runs `@modelcontextprotocol/server-filesystem` over
+  `sample-files` and relays it over Streamable HTTP on `127.0.0.1:8787`.
 - Vite serves the page on port 5174 and proxies `/mcp` to the relay, so the
   page and the MCP server share one origin.
 
-WARNING: While the demo runs, `127.0.0.1:8787` serves every filesystem tool,
-including `write_file`, `edit_file`, and `move_file`, with
-`Access-Control-Allow-Origin: *`. Any page open in your browser can reach it.
-The filesystem server has no read-only mode: its `readOnlyHint` annotations are
-advisory, and its only real boundary is the directory on its command line. Stop
-the demo when you are done with it.
+`yarn dev` makes up a key for each run, `MCP_PROXY_API_KEY`, and the relay
+refuses requests without it. Vite adds the key to the requests it proxies, and
+the page never sees it, so pages from other origins can't call the relay
+directly. To use your own key, set `MCP_PROXY_API_KEY` before `yarn dev`.
+
+WARNING: While the demo runs, the page serves every filesystem tool, including
+`write_file`, `edit_file`, and `move_file`. The filesystem server has no
+read-only mode: its `readOnlyHint` annotations are advisory, and its only real
+boundary is the directory on its command line. This is why that directory is
+`sample-files` unless you name another one. Stop the demo when you are done
+with it.
 
 ### Browse somewhere else
 
-Set `A2UI_FS_ROOT` to the directory the server may read:
+Set `A2UI_FS_ROOT` to the directory the server may read and change:
 
 ```bash
-A2UI_FS_ROOT="$HOME/Documents" yarn workspace a2ui-over-mcp-filesystem run dev
+A2UI_FS_ROOT="$HOME/Documents" yarn dev
 ```
 
-The server refuses any path outside that root. It expands a leading `~`
-itself, which is why the default needs no shell expansion.
+The server refuses any path outside that root. The page starts on `.`, which
+the server resolves against the root, so the payload works with any root.
+
+Only share your home directory on purpose, with `A2UI_FS_ROOT="$HOME"`. While
+the demo runs, the page's filesystem tools could then read your keys in
+`~/.ssh` or change your shell startup files.
 
 ## How it works
 
@@ -63,7 +73,7 @@ browser                                  node
 |       regexCapture(split(   |          |   | stdio                      |
 |         callMcpTool(...)))))|          |   |                            |
 | @a2ui/catalog-mcp           |          |   v                            |
-| client/app.ts (scaffolding) |          | server-filesystem (npx)        |
+| client/app.ts (scaffolding) |          | mcp-server-filesystem          |
 +-----------------------------+          +--------------------------------+
 ```
 
@@ -122,9 +132,13 @@ after it. Directory rows go through the same button, so their `target` is
 `/listing`, which nothing binds to. A listing or a search replaces
 `/currentFile` with `{text: ...}` holding a hint for the viewer.
 
+The viewer's heading shows the `toolInput.path` of `/currentFile`, so it
+always names the file the body shows. With no file open, it shows
+`/viewer_title`, which a listing or a search sets.
+
 The host runs the first listing. After it has processed the payload,
 `app.ts` resolves the `List directory` button's action once through a
-`DataContext`, exactly as a click would, which lists the `~` the data model
+`DataContext`, exactly as a click would, which lists the `.` the data model
 starts with.
 
 The proxy exists because the filesystem server speaks JSON-RPC over stdio,
@@ -160,13 +174,14 @@ The payload keeps its whole state in the surface data model:
 | `/search_pattern` | The glob the search field holds.                                                                            |
 | `/entries`        | One object per row, rendered by the `entry_row` template.                                                   |
 | `/entries_title`  | The heading above the list.                                                                                 |
-| `/viewer_title`   | The heading of the right pane.                                                                              |
+| `/viewer_title`   | The heading of the right pane while no file is open.                                                        |
 | `/currentFile`    | The `callMcpTool` payload of the last file read. The right pane renders its `text` as Markdown.             |
 | `/listing`        | The `callMcpTool` payload of the last directory row click. Nothing binds to it.                             |
 | `/expr`           | The three JMESPath expressions, named `list`, `read`, and `search`.                                         |
 
-A listing sets `/row_base` to `/dir` plus a slash. A search sets it to the empty
-string, because `search_files` already answers with absolute paths.
+A listing sets `/row_base` to `/dir` ending in one slash, so the rows of `/`
+open `/<name>`. A search sets it to the empty string, because `search_files`
+already answers with absolute paths.
 
 Each row of `/entries` carries everything its button needs:
 
@@ -209,16 +224,16 @@ row can read an absolute path, so `formatString` joins the two:
 ```
 
 The Parent button needs no tool to compute its target either. It splits `/dir`
-on `/` and joins every segment but the last. A path with one segment, such as
-`~`, is its own parent, and the parent of a top-level absolute path such as
-`/Users` is `/`:
+on `/`, drops the empty segment a trailing slash leaves, and joins every segment
+but the last. A path with one segment, such as `.`, is its own parent, and the
+parent of a top-level absolute path such as `/Users` is `/`:
 
 ```json
 {
   "@call": "transformData",
   "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
   "args": {
-    "jmespath": "(length(@) > `1` && (join('/', [:-1]) || '/')) || [0]",
+    "jmespath": "(length(@) > `2` && @[-1] == '' && [:-1] || @) | (length(@) > `1` && (join('/', [:-1]) || '/')) || [0]",
     "data": {
       "@call": "split",
       "catalogId": "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json",
@@ -251,6 +266,11 @@ a directory and `read` for a file.
 }
 ```
 
+`/expr/read` is the JMESPath literal `` `{}` ``, which writes nothing: the call
+has already put the file in `/currentFile`, and the heading reads the path from
+there. A read that answers late writes nothing either, so it cannot rename the
+heading of a file the user opened after it.
+
 The expressions are plain [JMESPath](https://jmespath.org), the original
 specification with no extensions, so they would run on a stock JMESPath library
 in any language. All the string work happens in the catalog functions that run
@@ -262,7 +282,7 @@ button assembles, where `rows` is one array of capture groups per matched line:
 ```
 {dir: dir, rows: rows[?@ != null]} | {
   "/dir": dir,
-  "/row_base": join('', [dir, '/']),
+  "/row_base": (ends_with(dir, '/') && dir) || join('', [dir, '/']),
   "/entries": rows[*].{
     name: [1],
     size: [2] || '',
@@ -276,7 +296,7 @@ button assembles, where `rows` is one array of capture groups per matched line:
     to_string(length(rows)),
     (length(rows) == `1` && ' entry') || ' entries'
   ]),
-  "/viewer_title": (dir == '~' && 'Home Directory (~)') || dir,
+  "/viewer_title": (dir == '.' && 'Shared directory (.)') || dir,
   "/currentFile": {text: 'Choose a file on the left to read it.'}
 }
 ```
@@ -294,16 +314,17 @@ Key details in this expression:
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | [a2ui_filesystem.json](a2ui_filesystem.json)   | The A2UI v1.0 payload: the UI, every tool call, and every expression.                                 |
 | [client/app.ts](client/app.ts)                 | The host: registers the basic and MCP catalogs, connects to MCP, processes the payload, lists `/dir`. |
-| [client/vite.config.ts](client/vite.config.ts) | Dev server, the `/mcp` proxy, and catalog resolution.                                                 |
+| [client/vite.config.ts](client/vite.config.ts) | Dev server and the `/mcp` proxy.                                                                      |
 | [package.json](package.json)                   | `yarn dev`: the MCP relay and the web server, side by side.                                           |
+| [sample-files](sample-files)                   | The folder `yarn dev` shares with the filesystem server unless `A2UI_FS_ROOT` names another.          |
 
 ## Test and build
 
-Run these commands from `samples/community`:
+Run these commands from `samples/a2ui-over-mcp-filesystem`:
 
 ```bash
-yarn workspace a2ui-over-mcp-filesystem run test
-yarn workspace a2ui-over-mcp-filesystem run build
+yarn test
+yarn build
 ```
 
 The tests mock the MCP server with responses captured from a real one. They

@@ -48,7 +48,7 @@ from a2ui.a2a import (
 )
 
 from a2ui_messages import BASIC_CATALOG_ID, MCP_CATALOG_ID, SURFACE_ID
-from turns import KanbanAgent, TurnInput
+from turns import TURN_FAILED_TEXT, KanbanAgent, TurnInput
 
 logger = logging.getLogger(__name__)
 
@@ -149,12 +149,9 @@ class KanbanAgentExecutor(AgentExecutor):
         )
         try:
             output = await self._agent.run(turn)
-        except (
-            Exception
-        ) as error:  # Surface agent failures as a reply, not a dead task.
+        except Exception:  # Surface agent failures as a reply, not a dead task.
             logger.exception("Turn failed")
-            output_texts = [f"Something went wrong on my side: {error}"]
-            parts = [Part(root=TextPart(text=text)) for text in output_texts]
+            parts = [Part(root=TextPart(text=TURN_FAILED_TEXT))]
         else:
             parts = [Part(root=TextPart(text=text)) for text in output.texts]
             if ui_version:

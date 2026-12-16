@@ -14,7 +14,10 @@
  * limitations under the License.
  */
 
-/** Entry point: serves the board on `PORT` (default 8788) from the built app bundle. */
+/**
+ * Entry point: serves the board on `HOST` (default 127.0.0.1) and `PORT` (default 8788) from the
+ * built app bundle.
+ */
 
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
@@ -35,7 +38,17 @@ function readAppHtml(): string {
 readAppHtml();
 
 const port = Number(process.env['PORT'] ?? DEFAULT_PORT);
+// Only this machine can reach the server unless HOST says otherwise.
+const host = process.env['HOST'] ?? '127.0.0.1';
+// A comma-separated list replaces the chat host origins as the pages that may call the server.
+const allowedOrigins = (process.env['KANBAN_ALLOWED_ORIGINS'] ?? '')
+  .split(',')
+  .map(origin => origin.trim())
+  .filter(origin => origin !== '');
 const board = new KanbanBoard();
-createHttpServer(board, {readAppHtml}).listen(port, () => {
-  console.log(`[kanban-mcp] Streamable HTTP on http://localhost:${port}${MCP_PATH}`);
+createHttpServer(board, {
+  readAppHtml,
+  allowedOrigins: allowedOrigins.length > 0 ? allowedOrigins : undefined,
+}).listen(port, host, () => {
+  console.log(`[kanban-mcp] Streamable HTTP on http://${host}:${port}${MCP_PATH}`);
 });

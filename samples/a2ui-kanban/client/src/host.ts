@@ -81,6 +81,8 @@ interface MessageContentBlock {
 
 type DebugPostMessageFn = Window['postMessage'] & {
   __a2uiDebugListeners?: Set<(payload: Record<string, unknown>) => void>;
+  /** The `postMessage` that the wrapper replaced, put back when the last listener leaves. */
+  __a2uiDebugOriginal?: Window['postMessage'];
 };
 
 /** The hops the browser can observe, one debug panel each. */
@@ -139,35 +141,56 @@ export function dataModelKeysWritten(
   direction: DebugDirection,
   payload: Record<string, unknown>,
 ): string[] {
-  if (direction === 'agent-to-renderer') {
-    const update = payload['updateDataModel'];
-    if (isRecord(update) && typeof update['path'] === 'string') {
-      const [, root, key] = update['path'].split('/');
-      if (root === 'kanban') {
-        return key ? [key] : ['board', 'modelContext', 'selection', 'quickAdd'];
-      }
-    }
+  switch (direction) {
+    case 'agent-to-renderer':
+      return keysWrittenByAgent(payload);
+    case 'server-to-host':
+      return keysWrittenByToolResult(payload);
+    case 'app-to-host':
+      return keysWrittenByApp(payload);
+    default:
+      return [];
+  }
+}
+
+/** Keys of an `updateDataModel` message under `/kanban`; all of them for `/kanban` itself. */
+function keysWrittenByAgent(payload: Record<string, unknown>): string[] {
+  const update = payload['updateDataModel'];
+  if (!isRecord(update) || typeof update['path'] !== 'string') {
     return [];
   }
-  if (direction === 'server-to-host') {
-    // A tool result that carries a board is written to /kanban/board by the host's callMcpTool chain.
-    const result = payload['result'];
-    const structured = isRecord(result) ? result['structuredContent'] : undefined;
-    return isRecord(structured) && Array.isArray(structured['columns']) ? ['board'] : [];
+  const [, root, key] = update['path'].split('/');
+  if (root !== 'kanban') {
+    return [];
   }
-  if (direction === 'app-to-host' && typeof payload['method'] === 'string') {
-    const method = payload['method'];
-    if (!(method in APP_WRITE_METHODS)) {
-      return [];
-    }
-    const fixedKey = APP_WRITE_METHODS[method];
-    if (fixedKey === 'modelContext') {
-      return ['modelContext', 'selection'];
-    }
-    const params = payload['params'];
-    return isRecord(params) && typeof params['key'] === 'string' ? [params['key']] : [];
+  return key ? [key] : ['board', 'modelContext', 'selection', 'quickAdd'];
+}
+
+/**
+ * The Quick-Add button's callMcpTool chain writes the board that create_task returns to
+ * /kanban/board. The result of the board app's own tools/call (move_task) goes back to the
+ * app, which writes the board itself with ui/notifications/data-model-change.
+ */
+function keysWrittenByToolResult(payload: Record<string, unknown>): string[] {
+  if (payload['name'] !== 'create_task') {
+    return [];
   }
-  return [];
+  const result = payload['result'];
+  const structured = isRecord(result) ? result['structuredContent'] : undefined;
+  return isRecord(structured) && Array.isArray(structured['columns']) ? ['board'] : [];
+}
+
+/** Keys that an MCP Apps notification from the board app writes. */
+function keysWrittenByApp(payload: Record<string, unknown>): string[] {
+  const method = payload['method'];
+  if (typeof method !== 'string' || !(method in APP_WRITE_METHODS)) {
+    return [];
+  }
+  if (APP_WRITE_METHODS[method] === 'modelContext') {
+    return ['modelContext', 'selection'];
+  }
+  const params = payload['params'];
+  return isRecord(params) && typeof params['key'] === 'string' ? [params['key']] : [];
 }
 
 /** Receives every message the host exchanges with the MCP server on the app's behalf. */
@@ -196,7 +219,14 @@ export function recordingMcpClientResolver(
         request: async (request, schema, options) => {
           onTraffic('host-to-server', {method: request.method, params: request.params});
           const result = await client.request(request, schema, options);
-          onTraffic('server-to-host', {method: request.method, result});
+          // The tool name tells which call wrote the data model (see dataModelKeysWritten).
+          const params: unknown = request.params;
+          const name = isRecord(params) ? params['name'] : undefined;
+          onTraffic('server-to-host', {
+            method: request.method,
+            ...(typeof name === 'string' ? {name} : {}),
+            result,
+          });
           return result;
         },
         readResource: async (params, options) => {
@@ -283,9 +313,7 @@ function attachPostMessageInterceptor(
     const current = targetWindow.postMessage as DebugPostMessageFn;
     if (current.__a2uiDebugListeners) {
       current.__a2uiDebugListeners.add(listener);
-      return () => {
-        current.__a2uiDebugListeners?.delete(listener);
-      };
+      return () => detachPostMessageListener(targetWindow, current, listener);
     }
     const listeners = new Set<(payload: Record<string, unknown>) => void>([listener]);
     const original = current.bind(targetWindow);
@@ -306,12 +334,31 @@ function attachPostMessageInterceptor(
       }
     }) as DebugPostMessageFn;
     wrapped.__a2uiDebugListeners = listeners;
+    wrapped.__a2uiDebugOriginal = current;
     targetWindow.postMessage = wrapped;
-    return () => {
-      listeners.delete(listener);
-    };
+    return () => detachPostMessageListener(targetWindow, wrapped, listener);
   } catch {
     return () => {};
+  }
+}
+
+/** Removes `listener` from the wrapper, and the wrapper from the window once it has none. */
+function detachPostMessageListener(
+  targetWindow: Window,
+  wrapped: DebugPostMessageFn,
+  listener: (payload: Record<string, unknown>) => void,
+): void {
+  const listeners = wrapped.__a2uiDebugListeners;
+  listeners?.delete(listener);
+  if (listeners?.size !== 0 || !wrapped.__a2uiDebugOriginal) {
+    return;
+  }
+  try {
+    if (targetWindow.postMessage === wrapped) {
+      targetWindow.postMessage = wrapped.__a2uiDebugOriginal;
+    }
+  } catch {
+    // The frame is gone or refuses the write; the idle wrapper only forwards.
   }
 }
 
@@ -327,7 +374,13 @@ export class KanbanHost {
   };
   /** Which side last wrote each top-level `/kanban` key, for the data model panel. */
   readonly lastWriter: Record<string, DebugWriter> = {};
-  private busy = false;
+  /** Turns sent and not yet answered; the board app can start one while another runs. */
+  private turnsInFlight = 0;
+  /** Ids of the next turn to send and of the next turn whose reply to apply. */
+  private nextTurnId = 0;
+  private nextTurnToApply = 0;
+  /** Answered turns waiting for an earlier turn's reply, by turn id. */
+  private readonly answeredTurns = new Map<number, () => void>();
   private readonly detachSummary = new Map<string, () => void>();
 
   constructor(private readonly options: KanbanHostOptions) {
@@ -356,12 +409,13 @@ export class KanbanHost {
         }
       });
       const kanbanSubscription = surface.dataModel.subscribe('/kanban', () => this.notify());
+      const errorSubscription = surface.onError.subscribe(error => {
+        this.push('system', `Surface error on ${surface.id}: ${error.message ?? String(error)}`);
+      });
       this.detachSummary.set(surface.id, () => {
         boardSubscription.unsubscribe();
         kanbanSubscription.unsubscribe();
-      });
-      surface.onError.subscribe(error => {
-        this.push('system', `Surface error on ${surface.id}: ${error.message ?? String(error)}`);
+        errorSubscription.unsubscribe();
       });
       this.notify();
     });
@@ -374,7 +428,7 @@ export class KanbanHost {
 
   /** Whether a turn is in flight. */
   get isBusy(): boolean {
-    return this.busy;
+    return this.turnsInFlight > 0;
   }
 
   /** The surfaces to render, in creation order. */
@@ -528,17 +582,45 @@ export class KanbanHost {
         this.recordDebug('renderer-to-agent', part.data);
       }
     }
-    this.busy = true;
+    const turnId = this.nextTurnId++;
+    this.turnsInFlight++;
     this.notify();
+    let outcome: () => void;
     try {
       const reply = await this.options.agent.send(parts);
-      this.applyReply(reply);
+      outcome = () => this.applyReply(reply);
     } catch (error) {
-      this.push('system', `Agent error: ${error instanceof Error ? error.message : String(error)}`);
-    } finally {
-      this.busy = false;
-      this.notify();
+      outcome = () => this.pushAgentError(error);
     }
+    this.answeredTurns.set(turnId, outcome);
+    this.applyAnsweredTurns();
+    this.turnsInFlight--;
+    this.notify();
+  }
+
+  /**
+   * Applies the answered turns in the order they were sent. A turn that the
+   * board app starts during a slow chat turn can be answered first, and the
+   * older reply must not then overwrite the newer surface.
+   */
+  private applyAnsweredTurns(): void {
+    for (;;) {
+      const outcome = this.answeredTurns.get(this.nextTurnToApply);
+      if (!outcome) {
+        return;
+      }
+      this.answeredTurns.delete(this.nextTurnToApply);
+      this.nextTurnToApply++;
+      try {
+        outcome();
+      } catch (error) {
+        this.pushAgentError(error);
+      }
+    }
+  }
+
+  private pushAgentError(error: unknown): void {
+    this.push('system', `Agent error: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   private applyReply(reply: AgentReply): void {

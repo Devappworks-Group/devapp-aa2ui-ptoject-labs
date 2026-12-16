@@ -21,12 +21,13 @@ the turn: opening the board sends the surface, layout changes send an
 board mutation sends an `updateDataModel` for `/kanban/board` (channel A).
 Per-session state (whether the surface is open) lives in a dict the caller
 owns, so the Gemini agent can keep it in the ADK session state and the
-scripted agent in memory.
+scripted agent in memory. Callers run one action at a time per session, so two
+actions never both find the surface closed and both send `createSurface`;
+different sessions don't wait for each other.
 """
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any, MutableMapping
 
 from a2ui_messages import (
@@ -47,32 +48,30 @@ class BoardActions:
 
     def __init__(self, mcp: BoardClient):
         self._mcp = mcp
-        self._lock = asyncio.Lock()
 
     async def show_board(
         self, state: MutableMapping[str, Any], layout: str = ""
     ) -> tuple[Board, TurnOutput]:
         """Opens (or refreshes) the board surface with the current board."""
-        async with self._lock:
-            chosen_layout = (
-                normalize_layout_name(layout)
-                if layout.strip()
-                else str(state.get(SURFACE_LAYOUT_KEY, "default"))
-            )
-            state[SURFACE_LAYOUT_KEY] = chosen_layout
-            board = await self._mcp.call_tool("open_board", {})
-            if state.get(SURFACE_OPEN_KEY):
-                return board, TurnOutput(
-                    a2ui_messages=[
-                        board_update_message(board),
-                        layout_update_message(layout=chosen_layout),
-                    ]
-                )
-            html = await self._mcp.read_board_app()
-            state[SURFACE_OPEN_KEY] = True
+        chosen_layout = (
+            normalize_layout_name(layout)
+            if layout.strip()
+            else str(state.get(SURFACE_LAYOUT_KEY, "default"))
+        )
+        state[SURFACE_LAYOUT_KEY] = chosen_layout
+        board = await self._mcp.call_tool("open_board", {})
+        if state.get(SURFACE_OPEN_KEY):
             return board, TurnOutput(
-                a2ui_messages=board_surface_messages(html, board, layout=chosen_layout)
+                a2ui_messages=[
+                    board_update_message(board),
+                    layout_update_message(layout=chosen_layout),
+                ]
             )
+        html = await self._mcp.read_board_app()
+        state[SURFACE_OPEN_KEY] = True
+        return board, TurnOutput(
+            a2ui_messages=board_surface_messages(html, board, layout=chosen_layout)
+        )
 
     async def update_layout(
         self,
@@ -81,29 +80,28 @@ class BoardActions:
         custom_components: list[dict[str, Any]] | None = None,
     ) -> TurnOutput:
         """Updates the basic-catalog surface layout that wraps the `McpApp` board."""
-        async with self._lock:
-            chosen_layout = normalize_layout_name(layout)
-            if not custom_components:
-                state[SURFACE_LAYOUT_KEY] = chosen_layout
-            if not state.get(SURFACE_OPEN_KEY):
-                board = await self._mcp.call_tool("open_board", {})
-                html = await self._mcp.read_board_app()
-                state[SURFACE_OPEN_KEY] = True
-                return TurnOutput(
-                    a2ui_messages=board_surface_messages(
-                        html,
-                        board,
-                        layout=chosen_layout,
-                        custom_components=custom_components,
-                    )
-                )
+        chosen_layout = normalize_layout_name(layout)
+        if not custom_components:
+            state[SURFACE_LAYOUT_KEY] = chosen_layout
+        if not state.get(SURFACE_OPEN_KEY):
+            board = await self._mcp.call_tool("open_board", {})
+            html = await self._mcp.read_board_app()
+            state[SURFACE_OPEN_KEY] = True
             return TurnOutput(
-                a2ui_messages=[
-                    layout_update_message(
-                        layout=chosen_layout, custom_components=custom_components
-                    )
-                ]
+                a2ui_messages=board_surface_messages(
+                    html,
+                    board,
+                    layout=chosen_layout,
+                    custom_components=custom_components,
+                )
             )
+        return TurnOutput(
+            a2ui_messages=[
+                layout_update_message(
+                    layout=chosen_layout, custom_components=custom_components
+                )
+            ]
+        )
 
     async def list_board(self) -> Board:
         return await self._mcp.call_tool("list_board", {})
@@ -116,12 +114,9 @@ class BoardActions:
         When the surface is not open yet, the whole surface is sent instead so
         the user sees the result of the first mutation.
         """
-        async with self._lock:
-            board = await self._mcp.call_tool(tool, arguments)
-            if not state.get(SURFACE_OPEN_KEY):
-                html = await self._mcp.read_board_app()
-                state[SURFACE_OPEN_KEY] = True
-                return board, TurnOutput(
-                    a2ui_messages=board_surface_messages(html, board)
-                )
-            return board, TurnOutput(a2ui_messages=[board_update_message(board)])
+        board = await self._mcp.call_tool(tool, arguments)
+        if not state.get(SURFACE_OPEN_KEY):
+            html = await self._mcp.read_board_app()
+            state[SURFACE_OPEN_KEY] = True
+            return board, TurnOutput(a2ui_messages=board_surface_messages(html, board))
+        return board, TurnOutput(a2ui_messages=[board_update_message(board)])

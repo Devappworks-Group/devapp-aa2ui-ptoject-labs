@@ -44,6 +44,12 @@ export const RESET_PATH = '/reset';
 /** Default port of the HTTP server. */
 export const DEFAULT_PORT = 8788;
 
+/** Origins of the chat host (the Vite dev server), the only pages that may call the server. */
+export const DEFAULT_ALLOWED_ORIGINS: readonly string[] = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+];
+
 const CardSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -66,6 +72,12 @@ const BoardOutputSchema = {columns: z.array(ColumnSchema)};
 export interface KanbanServerOptions {
   /** Returns the self-contained HTML of the board app. */
   readonly readAppHtml: () => string;
+}
+
+/** What `createHttpServer` needs besides the board. */
+export interface KanbanHttpServerOptions extends KanbanServerOptions {
+  /** Browser origins that may call the server; `DEFAULT_ALLOWED_ORIGINS` when unset. */
+  readonly allowedOrigins?: readonly string[];
 }
 
 function boardResult(board: Board): CallToolResult {
@@ -188,8 +200,16 @@ export function createKanbanServer(board: KanbanBoard, options: KanbanServerOpti
   return server;
 }
 
-function setCorsHeaders(res: ServerResponse): void {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+function setCorsHeaders(
+  req: IncomingMessage,
+  res: ServerResponse,
+  allowedOrigins: readonly string[],
+): void {
+  const origin = req.headers.origin;
+  if (origin !== undefined && allowedOrigins.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
+  res.setHeader('Vary', 'Origin');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
@@ -201,10 +221,20 @@ function setCorsHeaders(res: ServerResponse): void {
 /**
  * Creates the HTTP server: `POST /mcp` (stateless Streamable HTTP, one
  * `McpServer` per request), `POST /reset`, and CORS for the browser client.
+ * Requests with an `Origin` outside `allowedOrigins` get 403.
  */
-export function createHttpServer(board: KanbanBoard, options: KanbanServerOptions): Server {
+export function createHttpServer(board: KanbanBoard, options: KanbanHttpServerOptions): Server {
+  const allowedOrigins = options.allowedOrigins ?? DEFAULT_ALLOWED_ORIGINS;
   return createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    setCorsHeaders(res);
+    setCorsHeaders(req, res, allowedOrigins);
+    // A browser sends a simple POST, such as one to /reset, without a
+    // preflight, so CORS headers alone don't stop other pages: refuse them.
+    // Requests without an Origin, such as the agent's, pass.
+    const origin = req.headers.origin;
+    if (origin !== undefined && !allowedOrigins.includes(origin)) {
+      res.writeHead(403).end('Origin not allowed');
+      return;
+    }
     const url = new URL(req.url ?? '/', 'http://localhost');
     if (req.method === 'OPTIONS') {
       res.writeHead(204).end();

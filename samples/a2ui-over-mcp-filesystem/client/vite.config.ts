@@ -15,7 +15,6 @@
  */
 
 // `vitest/config` re-exports Vite's `defineConfig` widened with the `test` block.
-import {fileURLToPath} from 'node:url';
 import {defineConfig} from 'vitest/config';
 
 /**
@@ -24,39 +23,14 @@ import {defineConfig} from 'vitest/config';
 const MCP_PROXY_URL = process.env['A2UI_MCP_URL'] ?? 'http://127.0.0.1:8787';
 
 /**
- * Monorepo builds of the `@a2ui/*` packages this sample imports.
- *
- * TODO(https://github.com/a2ui-project/a2ui/issues/1698): drop these aliases
- * and declare `@a2ui/catalog-mcp` as a normal dependency once it is published
- * to npm. `samples/community/` is a self-contained Yarn root that consumes the
- * published `@a2ui/*` packages rather than the monorepo workspace, so it
- * cannot reference the catalog as `workspace:*`. Until the package ships, it
- * resolves to the monorepo `dist/` (built by `yarn workspace @a2ui/catalog-mcp
- * run build` at the repository root), and so do `@a2ui/lit` and
- * `@a2ui/web_core`, which the catalog imports from there, so the bundle holds
- * one copy of `@a2ui/web_core`.
+ * The key `yarn dev` makes up for each run and gives the proxy. Only this
+ * server sends it, so pages from other origins can't call the proxy directly.
  */
-const monorepoAliases = Object.entries({
-  '@a2ui/catalog-mcp': 'typescript/catalogs/mcp/dist/index.js',
-  '@a2ui/lit': 'typescript/renderers/lit/dist/src/index.js',
-  '@a2ui/sandbox': 'typescript/utilities/sandbox/dist/index.js',
-  '@a2ui/sandbox/lit': 'typescript/utilities/sandbox/dist/sandboxed_frame_element.js',
-  '@a2ui/web_core/reactivity': 'typescript/core/web_core/dist/src/reactivity/index.js',
-  '@a2ui/web_core/v1_0': 'typescript/core/web_core/dist/src/v1_0/index.js',
-}).map(([specifier, path]) => ({
-  find: exactly(specifier),
-  replacement: fileURLToPath(new URL(`../../../../../${path}`, import.meta.url)),
-}));
-
-/** Creates an exact-match regular expression for a module specifier so subpath imports are not affected. */
-function exactly(specifier: string): RegExp {
-  return new RegExp(`^${specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
-}
+const MCP_PROXY_API_KEY = process.env['MCP_PROXY_API_KEY'];
 
 export default defineConfig({
   resolve: {
     dedupe: ['lit', '@lit/context'],
-    alias: monorepoAliases,
   },
   build: {
     target: 'esnext',
@@ -64,8 +38,13 @@ export default defineConfig({
   server: {
     port: 5174,
     strictPort: true,
-    proxy: {'/mcp': {target: MCP_PROXY_URL, changeOrigin: false}},
-    fs: {allow: [fileURLToPath(new URL('../../../../..', import.meta.url))]},
+    proxy: {
+      '/mcp': {
+        target: MCP_PROXY_URL,
+        changeOrigin: false,
+        headers: MCP_PROXY_API_KEY ? {'X-API-Key': MCP_PROXY_API_KEY} : undefined,
+      },
+    },
   },
   test: {
     environment: 'jsdom',

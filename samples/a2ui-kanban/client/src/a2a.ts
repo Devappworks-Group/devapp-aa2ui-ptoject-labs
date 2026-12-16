@@ -147,8 +147,12 @@ export class A2aAgentClient implements AgentClient {
       return fetch(target, {...init, headers});
     };
     const {onTraffic} = this.options;
+    // A failed connection is not cached, so the next turn tries again.
     this.client ??= A2AClient.fromCardUrl(`${this.agentUrl}/.well-known/agent-card.json`, {
       fetchImpl: onTraffic ? recordingFetch(rewriteFetch, onTraffic) : rewriteFetch,
+    }).catch(error => {
+      this.client = null;
+      throw error;
     });
     return this.client;
   }

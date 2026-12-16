@@ -352,7 +352,7 @@ function renderColumn(
     list.classList.remove('drop-target');
     const taskId = event.dataTransfer?.getData(DRAG_TYPE);
     if (taskId) {
-      handlers.onMove(taskId, column.id, dropIndex(list, event.clientY));
+      handlers.onMove(taskId, column.id, dropIndex(list, column, taskId, event.clientY));
     }
   });
 
@@ -366,13 +366,27 @@ function renderColumn(
   return section;
 }
 
-/** Index of the card the pointer is above, so a drop lands where the card was dragged. */
-function dropIndex(list: HTMLElement, clientY: number): number | undefined {
-  const items = Array.from(list.querySelectorAll<HTMLElement>('li.card'));
-  for (let i = 0; i < items.length; i++) {
-    const rect = items[i].getBoundingClientRect();
+/**
+ * Where in `column.cards` a drop lands: before the rendered card the pointer is
+ * above. The index counts the column without the dragged card, as `moveCard`
+ * and the server's `move_task` remove it before inserting, and it counts the
+ * cards that an assignee filter hides. `undefined` appends the card.
+ */
+function dropIndex(
+  list: HTMLElement,
+  column: Column,
+  taskId: string,
+  clientY: number,
+): number | undefined {
+  const remaining = column.cards.filter(card => card.id !== taskId);
+  for (const item of list.querySelectorAll<HTMLElement>('li.card')) {
+    if (item.dataset['taskId'] === taskId) {
+      continue;
+    }
+    const rect = item.getBoundingClientRect();
     if (clientY < rect.top + rect.height / 2) {
-      return i;
+      const index = remaining.findIndex(card => card.id === item.dataset['taskId']);
+      return index === -1 ? undefined : index;
     }
   }
   return undefined;

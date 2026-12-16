@@ -21,6 +21,7 @@ otherwise the Gemini agent needs `GEMINI_API_KEY` (or Vertex AI credentials).
 import logging
 import os
 import sys
+from collections.abc import Iterable
 
 import click
 import uvicorn
@@ -28,7 +29,10 @@ from a2a.server.apps import A2AStarletteApplication
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.tasks import InMemoryTaskStore
 from dotenv import load_dotenv
+from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agent_executor import KanbanAgentExecutor, build_agent_card
 from kanban_mcp import KanbanMcp
@@ -39,6 +43,53 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 DEFAULT_MODEL = "gemini-flash-lite-latest"
+
+# The origins of the chat host (the Vite dev server), the only pages that may
+# call the agent from a browser. `KANBAN_ALLOWED_ORIGINS` replaces them with a
+# comma-separated list.
+DEFAULT_ALLOWED_ORIGINS = ("http://localhost:5173", "http://127.0.0.1:5173")
+
+
+def allowed_origins() -> list[str]:
+    value = os.getenv("KANBAN_ALLOWED_ORIGINS", "")
+    origins = [origin.strip() for origin in value.split(",") if origin.strip()]
+    return origins or list(DEFAULT_ALLOWED_ORIGINS)
+
+
+class RejectOtherOrigins:
+    """ASGI middleware that answers 403 to a browser request from another origin.
+
+    `CORSMiddleware` only leaves the CORS headers out of such a response, and a
+    simple cross-origin POST, such as one with `Content-Type: text/plain`, still
+    reaches the agent and runs a turn on the developer's API key. Requests
+    without an `Origin` header, such as command-line clients, pass.
+    """
+
+    def __init__(self, app: ASGIApp, allowed: Iterable[str]):
+        self._app = app
+        self._allowed = frozenset(allowed)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            origin = Headers(scope=scope).get("origin")
+            if origin is not None and origin not in self._allowed:
+                response = PlainTextResponse("Origin not allowed", status_code=403)
+                await response(scope, receive, send)
+                return
+        await self._app(scope, receive, send)
+
+
+def add_origin_middleware(app: ASGIApp, origins: list[str]) -> None:
+    """Lets only `origins` call the agent from a browser."""
+    # The chat host runs on another origin (the Vite dev server). Middleware
+    # added last runs first, so other origins are refused before CORS.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=origins,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.add_middleware(RejectOtherOrigins, allowed=origins)
 
 
 def build_agent(mcp: KanbanMcp) -> KanbanAgent:
@@ -62,10 +113,10 @@ def build_agent(mcp: KanbanMcp) -> KanbanAgent:
 
 
 @click.command()
-@click.option("--host", default="0.0.0.0")
+@click.option("--host", default="127.0.0.1")
 @click.option("--port", default=10007)
 def main(host: str, port: int) -> None:
-    card_host = "localhost" if host == "0.0.0.0" else host
+    card_host = "localhost" if host in ("0.0.0.0", "127.0.0.1") else host
     base_url = f"http://{card_host}:{port}"
     agent_card = build_agent_card(base_url)
     agent = build_agent(KanbanMcp())
@@ -76,10 +127,7 @@ def main(host: str, port: int) -> None:
             task_store=InMemoryTaskStore(),
         ),
     ).build()
-    # The chat host runs on another origin (the Vite dev server).
-    app.add_middleware(
-        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
-    )
+    add_origin_middleware(app, allowed_origins())
     uvicorn.run(app, host=host, port=port)
 
 

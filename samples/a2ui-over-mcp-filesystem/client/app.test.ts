@@ -135,6 +135,16 @@ const toolCalls = () => mockClient.request.mock.calls.map(call => call[0].params
 const read = (app: A2uiFilesystemApp, path: string) => app.surface!.dataModel.get(path);
 
 /**
+ * Subscribes to the Markdown heading of the right pane as the `viewer_title`
+ * component does, so the subscription's `value` follows the data model.
+ */
+const watchViewerTitle = (app: A2uiFilesystemApp) =>
+  new DataContext(app.surface!, '/').subscribeDynamicValue<string>(
+    app.surface!.componentsModel.get('viewer_title')!.properties['text'],
+    () => {},
+  );
+
+/**
  * Resolves a component's `action` within the specified data context scope and
  * asserts that no surface error occurred.
  */
@@ -191,7 +201,7 @@ describe('the filesystem payload', () => {
     const surface = processor.model.getSurface(SURFACE_ID)!;
     expect(surface.defaultCatalog).toBe(basicCatalog);
     expect(surface.componentsModel.get('entry_row')?.type).toBe('Row');
-    expect(surface.dataModel.get('/dir')).toBe('~');
+    expect(surface.dataModel.get('/dir')).toBe('.');
     expect(errors).toEqual([]);
     surface.dispose();
   });
@@ -208,10 +218,10 @@ describe('the filesystem payload', () => {
     expect((app as any).error).toBe('');
   });
 
-  it('lists the home directory on startup by running the List directory action', async () => {
+  it('lists the shared directory on startup by running the List directory action', async () => {
     await bootstrap(app);
 
-    expect(toolCalls()).toEqual([{name: 'list_directory_with_sizes', arguments: {path: '~'}}]);
+    expect(toolCalls()).toEqual([{name: 'list_directory_with_sizes', arguments: {path: '.'}}]);
   });
 
   it('turns a directory listing into rows the row template binds to, hiding dotfiles', async () => {
@@ -219,11 +229,11 @@ describe('the filesystem payload', () => {
 
     expect(read(app, '/entries')).toEqual(HOME_ENTRIES);
     expect(read(app, '/entries_title')).toBe('2 entries');
-    expect(read(app, '/dir')).toBe('~');
+    expect(read(app, '/dir')).toBe('.');
     // Every row builds its path by prepending this, so the trailing slash is
     // part of the contract rather than cosmetic.
-    expect(read(app, '/row_base')).toBe('~/');
-    expect(read(app, '/viewer_title')).toBe('Home Directory (~)');
+    expect(read(app, '/row_base')).toBe('./');
+    expect(read(app, '/viewer_title')).toBe('Shared directory (.)');
     expect(read(app, '/currentFile/text')).toBe('Choose a file on the left to read it.');
   });
 
@@ -245,30 +255,35 @@ describe('the filesystem payload', () => {
     // The chain nests the call under several functions, and a duplicated
     // subtree would double-call without changing any of the data it produces.
     expect(toolCalls()).toEqual([
-      {name: 'list_directory_with_sizes', arguments: {path: '~/Documents'}},
+      {name: 'list_directory_with_sizes', arguments: {path: './Documents'}},
     ]);
   });
 
   it('opens a file row at the path its row base and name build', async () => {
     await bootstrap(app);
+    const title = watchViewerTitle(app);
+    // With no file open, the heading is `/viewer_title`.
+    expect(title.value).toBe('##### Shared directory (.)');
 
     await pressRow(app, 1);
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'read_text_file',
-      arguments: {path: '~/notes with spaces.md'},
+      arguments: {path: './notes with spaces.md'},
     });
     // The call writes its whole payload to the row's target, and the viewer
     // binds to its `text`.
     expect(read(app, '/currentFile')).toMatchObject({
       toolName: 'read_text_file',
-      toolInput: {path: '~/notes with spaces.md'},
+      toolInput: {path: './notes with spaces.md'},
       text: FILE_TEXT,
     });
-    expect(read(app, '/viewer_title')).toBe('~/notes with spaces.md');
+    // The heading is the path of the open file, taken from the same payload.
+    expect(title.value).toBe('##### ./notes with spaces.md');
+    title.unsubscribe();
     // Reading a file leaves the listing alone, so the pane the user came from
     // still shows the directory they are in.
-    expect(read(app, '/dir')).toBe('~');
+    expect(read(app, '/dir')).toBe('.');
     expect(read(app, '/entries')).toEqual(HOME_ENTRIES);
   });
 
@@ -279,37 +294,37 @@ describe('the filesystem payload', () => {
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'list_directory_with_sizes',
-      arguments: {path: '~/Documents'},
+      arguments: {path: './Documents'},
     });
-    expect(read(app, '/dir')).toBe('~/Documents');
-    expect(read(app, '/row_base')).toBe('~/Documents/');
-    expect(read(app, '/viewer_title')).toBe('~/Documents');
+    expect(read(app, '/dir')).toBe('./Documents');
+    expect(read(app, '/row_base')).toBe('./Documents/');
+    expect(read(app, '/viewer_title')).toBe('./Documents');
     expect(read(app, '/entries_title')).toBe('2 entries');
 
     await pressRow(app, 0);
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'list_directory_with_sizes',
-      arguments: {path: '~/Documents/Documents'},
+      arguments: {path: './Documents/Documents'},
     });
-    expect(read(app, '/dir')).toBe('~/Documents/Documents');
-    expect(read(app, '/row_base')).toBe('~/Documents/Documents/');
+    expect(read(app, '/dir')).toBe('./Documents/Documents');
+    expect(read(app, '/row_base')).toBe('./Documents/Documents/');
   });
 
   it('lists the directory typed into the field', async () => {
     await bootstrap(app);
 
     // The Directory field binds straight to `/dir`, so typing is a write.
-    app.surface!.dataModel.set('/dir', '~/Documents/projects');
+    app.surface!.dataModel.set('/dir', './Documents/projects');
     await press(app, 'open_button');
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'list_directory_with_sizes',
-      arguments: {path: '~/Documents/projects'},
+      arguments: {path: './Documents/projects'},
     });
-    expect(read(app, '/dir')).toBe('~/Documents/projects');
-    expect(read(app, '/row_base')).toBe('~/Documents/projects/');
-    expect(read(app, '/viewer_title')).toBe('~/Documents/projects');
+    expect(read(app, '/dir')).toBe('./Documents/projects');
+    expect(read(app, '/row_base')).toBe('./Documents/projects/');
+    expect(read(app, '/viewer_title')).toBe('./Documents/projects');
   });
 
   it('walks up to the parent directory', async () => {
@@ -320,23 +335,23 @@ describe('the filesystem payload', () => {
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'list_directory_with_sizes',
-      arguments: {path: '~'},
+      arguments: {path: '.'},
     });
-    expect(read(app, '/dir')).toBe('~');
-    expect(read(app, '/row_base')).toBe('~/');
+    expect(read(app, '/dir')).toBe('.');
+    expect(read(app, '/row_base')).toBe('./');
   });
 
-  it('treats the parent of the home directory as itself', async () => {
+  it('treats the parent of the shared directory as itself', async () => {
     await bootstrap(app);
 
     await press(app, 'parent_button');
 
-    // `~` has no separator to strip, so the user cannot walk off the top.
+    // `.` has no separator to strip, so the user cannot walk off the top.
     expect(toolCalls().at(-1)).toEqual({
       name: 'list_directory_with_sizes',
-      arguments: {path: '~'},
+      arguments: {path: '.'},
     });
-    expect(read(app, '/dir')).toBe('~');
+    expect(read(app, '/dir')).toBe('.');
   });
 
   it('walks absolute paths up to the root and stays there', async () => {
@@ -361,6 +376,36 @@ describe('the filesystem payload', () => {
     expect(read(app, '/dir')).toBe('/');
   });
 
+  it('opens the rows of the root at single-slash paths', async () => {
+    await bootstrap(app);
+    app.surface!.dataModel.set('/dir', '/');
+
+    await press(app, 'open_button');
+    expect(read(app, '/row_base')).toBe('/');
+
+    await pressRow(app, 0);
+    expect(toolCalls().at(-1)).toEqual({
+      name: 'list_directory_with_sizes',
+      arguments: {path: '/Documents'},
+    });
+    expect(read(app, '/dir')).toBe('/Documents');
+  });
+
+  it('walks up from a path with a trailing slash', async () => {
+    await bootstrap(app);
+    app.surface!.dataModel.set('/dir', '/Users/ada/');
+
+    await press(app, 'open_button');
+    expect(read(app, '/row_base')).toBe('/Users/ada/');
+
+    await press(app, 'parent_button');
+    expect(toolCalls().at(-1)).toEqual({
+      name: 'list_directory_with_sizes',
+      arguments: {path: '/Users'},
+    });
+    expect(read(app, '/dir')).toBe('/Users');
+  });
+
   it('returns home from a nested directory', async () => {
     await bootstrap(app);
     await pressRow(app, 0);
@@ -369,10 +414,10 @@ describe('the filesystem payload', () => {
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'list_directory_with_sizes',
-      arguments: {path: '~'},
+      arguments: {path: '.'},
     });
-    expect(read(app, '/dir')).toBe('~');
-    expect(read(app, '/viewer_title')).toBe('Home Directory (~)');
+    expect(read(app, '/dir')).toBe('.');
+    expect(read(app, '/viewer_title')).toBe('Shared directory (.)');
   });
 
   it('turns search output into a result list in the entries pane', async () => {
@@ -382,15 +427,15 @@ describe('the filesystem payload', () => {
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'search_files',
-      arguments: {path: '~', pattern: '**/*.md'},
+      arguments: {path: '.', pattern: '**/*.md'},
     });
     expect(read(app, '/entries')).toEqual([hit('/Users/ada/a.md'), hit('/Users/ada/notes/b.md')]);
     // A hit is already absolute, so a row must prepend nothing to it.
     expect(read(app, '/row_base')).toBe('');
-    expect(read(app, '/entries_title')).toBe('Search: 2 matches in `~`');
-    expect(read(app, '/viewer_title')).toBe('Search in ~');
+    expect(read(app, '/entries_title')).toBe('Search: 2 matches in `.`');
+    expect(read(app, '/viewer_title')).toBe('Search in .');
     expect(read(app, '/currentFile/text')).toBe(
-      'Found 2 matches for glob `**/*.md` in `~`. Select a file on the left to read it.',
+      'Found 2 matches for glob `**/*.md` in `.`. Select a file on the left to read it.',
     );
   });
 
@@ -401,15 +446,16 @@ describe('the filesystem payload', () => {
     await press(app, 'search_button');
 
     expect(read(app, '/entries')).toEqual([hit('/Users/ada/a.md')]);
-    expect(read(app, '/entries_title')).toBe('Search: 1 match in `~`');
+    expect(read(app, '/entries_title')).toBe('Search: 1 match in `.`');
     expect(read(app, '/currentFile/text')).toBe(
-      'Found 1 match for glob `**/*.md` in `~`. Select a file on the left to read it.',
+      'Found 1 match for glob `**/*.md` in `.`. Select a file on the left to read it.',
     );
   });
 
   it('opens a search hit at its own absolute path', async () => {
     await bootstrap(app);
     await press(app, 'search_button');
+    const title = watchViewerTitle(app);
 
     await pressRow(app, 0);
 
@@ -417,12 +463,14 @@ describe('the filesystem payload', () => {
       name: 'read_text_file',
       arguments: {path: '/Users/ada/a.md'},
     });
-    expect(read(app, '/viewer_title')).toBe('/Users/ada/a.md');
+    expect(title.value).toBe('##### /Users/ada/a.md');
+    title.unsubscribe();
   });
 
   it('shows the file opened last when an earlier read answers late', async () => {
     await bootstrap(app);
     await press(app, 'search_button');
+    const title = watchViewerTitle(app);
     let answerFirstRead: () => void = () => {};
     mockClient.request.mockImplementation(async (request: any) => {
       const path = request.params.arguments.path;
@@ -439,8 +487,11 @@ describe('the filesystem payload', () => {
     answerFirstRead();
     await firstRead;
 
-    // Both reads target `/currentFile`, so the late answer for a.md is dropped.
+    // Both reads target `/currentFile`, so the late answer for a.md is dropped,
+    // and the heading still names the file the body shows.
     expect(read(app, '/currentFile/text')).toBe('contents of /Users/ada/notes/b.md');
+    expect(title.value).toBe('##### /Users/ada/notes/b.md');
+    title.unsubscribe();
   });
 
   it('empties the result list when nothing matches', async () => {
@@ -454,11 +505,11 @@ describe('the filesystem payload', () => {
 
     expect(toolCalls().at(-1)).toEqual({
       name: 'search_files',
-      arguments: {path: '~', pattern: '**/*.js'},
+      arguments: {path: '.', pattern: '**/*.js'},
     });
     expect(read(app, '/entries')).toEqual([]);
-    expect(read(app, '/entries_title')).toBe('Search: 0 matches in `~`');
-    expect(read(app, '/currentFile/text')).toBe('No matches found for glob `**/*.js` in `~`.');
+    expect(read(app, '/entries_title')).toBe('Search: 0 matches in `.`');
+    expect(read(app, '/currentFile/text')).toBe('No matches found for glob `**/*.js` in `.`.');
   });
 
   it('reports a transport failure instead of rendering an empty surface', async () => {

@@ -19,7 +19,8 @@ description = "ADK + A2A agent of the A2UI Kanban showcase"
 requires-python = ">=3.10"
 dependencies = [
     "a2a-sdk[http-server]>=0.3.0,<0.4.0",
-    "a2ui-a2a",
+    "a2ui-a2a>=0.5.0",
+    "a2ui-core>=0.9.0,<0.10.0",
     "click>=8.1.8",
     "google-adk>=1.28.1",
     "google-genai>=1.27.0",
@@ -31,11 +32,6 @@ dependencies = [
 
 [dependency-groups]
 dev = ["pytest>=8.0", "pytest-asyncio>=1.0"]
-
-# This sample is not a member of the repository's uv workspace, so the A2UI
-# A2A package comes from its source tree by path.
-[tool.uv.sources]
-a2ui-a2a = { path = "../../../../../python/a2ui_a2a", editable = true }
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

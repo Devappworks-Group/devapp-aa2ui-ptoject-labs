@@ -25,9 +25,13 @@ the `McpApp` and sibling controls inside different basic catalog containers.
 
 from __future__ import annotations
 
-import copy
 import urllib.parse
+from collections import deque
 from typing import Any
+
+from a2ui.core.basic_catalog import BasicCatalog
+from a2ui.core.exceptions import A2uiError
+from a2ui.core.validation.payload_validator import PayloadValidator, ValidationConfig
 
 SURFACE_ID = "kanban"
 BASIC_CATALOG_ID = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
@@ -80,6 +84,24 @@ APP_DATA_PATHS = {
 }
 
 LAYOUT_NAMES = ("default", "cards", "tabs", "split")
+
+# The Basic Catalog components a custom layout from the model may use. The
+# `McpApp`, the Quick-Add `TextField`s and `Button`, and the bound `Text` badges
+# come from `_mcp_app_component` and `_bound_leaf_components` only.
+CUSTOM_LAYOUT_COMPONENTS = frozenset(
+    {"Column", "Row", "Card", "Tabs", "Divider", "Text"}
+)
+
+# Keys removed at any depth from a custom layout: a `catalogId` would send a
+# component or an `@call` to the MCP catalog, and an `action` runs a function.
+_UNSAFE_CUSTOM_KEYS = frozenset({"catalogId", "@catalogId", "action"})
+
+# Dangling references and orphans are fine: the agent adds `board` and the
+# bound leaves after the check.
+_BASIC_CATALOG_VALIDATOR = PayloadValidator(
+    BasicCatalog(PROTOCOL_VERSION),
+    ValidationConfig(allow_dangling_references=True, allow_orphan_components=True),
+)
 
 
 def _mcp_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -431,75 +453,137 @@ def layout_components(layout: str = "default") -> list[dict[str, Any]]:
     ]
 
 
+def _child_ids(component: dict[str, Any]) -> list[str]:
+    """The ids that `component` lays out: its `child`, `children` and tab children."""
+    candidates = [component.get("child")]
+    children = component.get("children")
+    if isinstance(children, list):
+        candidates.extend(children)
+    tabs = component.get("tabs")
+    if isinstance(tabs, list):
+        candidates.extend(tab.get("child") for tab in tabs if isinstance(tab, dict))
+    return [candidate for candidate in candidates if isinstance(candidate, str)]
+
+
 def _referenced_child_ids(components: list[dict[str, Any]]) -> set[str]:
-    referenced: set[str] = set()
-    for comp in components:
-        child = comp.get("child")
-        if isinstance(child, str):
-            referenced.add(child)
-        children = comp.get("children")
-        if isinstance(children, list):
-            for item in children:
-                if isinstance(item, str):
-                    referenced.add(item)
-        tabs = comp.get("tabs")
-        if isinstance(tabs, list):
-            for tab in tabs:
-                if isinstance(tab, dict) and isinstance(tab.get("child"), str):
-                    referenced.add(tab["child"])
-    return referenced
+    return {child for component in components for child in _child_ids(component)}
+
+
+def _is_call(value: Any) -> bool:
+    return isinstance(value, dict) and "@call" in value
+
+
+def _without_unsafe_parts(value: Any) -> Any:
+    """A copy of `value` without `_UNSAFE_CUSTOM_KEYS` and `@call` objects.
+
+    A layout needs no functions, so a property whose value is a call is dropped,
+    and a component left without a required property fails validation.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _without_unsafe_parts(item)
+            for key, item in value.items()
+            if key not in _UNSAFE_CUSTOM_KEYS and not _is_call(item)
+        }
+    if isinstance(value, list):
+        return [_without_unsafe_parts(item) for item in value if not _is_call(item)]
+    return value
+
+
+def _model_components(custom_components: list[Any]) -> list[dict[str, Any]]:
+    """The components of a model layout that the surface may use.
+
+    The model is not trusted with the surface: only `CUSTOM_LAYOUT_COMPONENTS`
+    are kept, never one that replaces `board`, and without unsafe parts.
+    """
+    return [
+        _without_unsafe_parts(c)
+        for c in custom_components
+        if isinstance(c, dict)
+        and isinstance(c.get("id"), str)
+        and c.get("id") != "board"
+        and c.get("component") in CUSTOM_LAYOUT_COMPONENTS
+    ]
+
+
+def _ensure_board_referenced(
+    components: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """`components` with `board` in the tree under `root`.
+
+    The board goes at the end of the children of `root`; a `root` without
+    children moves to `custom_header`, above the board in a new `Column`.
+    """
+    if "board" in _referenced_child_ids(components):
+        return components
+    root = next(c for c in components if c["id"] == "root")
+    if isinstance(root.get("children"), list):
+        root["children"].append("board")
+        return components
+    new_root = {
+        "id": "root",
+        "component": "Column",
+        "children": ["custom_header", "board"],
+        "align": "stretch",
+    }
+    return [new_root if c is root else c for c in components] + [
+        {**root, "id": "custom_header"}
+    ]
+
+
+def _add_referenced_leaves(components: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`components` plus the bound leaves that they reference and leave out.
+
+    A leaf can reference other leaves (`quick_add_card` holds the Quick-Add
+    fields), so those come too.
+    """
+    leaf_by_id = {leaf["id"]: leaf for leaf in _bound_leaf_components()}
+    present = {c["id"] for c in components}
+    result = list(components)
+    queue = deque(child for c in components for child in _child_ids(c))
+    while queue:
+        ref_id = queue.popleft()
+        if ref_id in leaf_by_id and ref_id not in present:
+            leaf = leaf_by_id[ref_id]
+            result.append(leaf)
+            present.add(ref_id)
+            queue.extend(_child_ids(leaf))
+    return result
 
 
 def prepare_custom_components(
     custom_components: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Normalizes custom basic-catalog components so `root` and `board` are always valid."""
-    prepared = [
-        copy.deepcopy(c)
-        for c in custom_components
-        if isinstance(c, dict)
-        and isinstance(c.get("id"), str)
-        and c.get("id") != "board"
-    ]
-    by_id = {c["id"]: c for c in prepared}
-    if "root" not in by_id:
+    """The components for a model layout, with a valid `root` and the `board`.
+
+    Without a usable `root`, the default layout is used instead.
+    """
+    components = _model_components(custom_components)
+    if not any(c["id"] == "root" for c in components):
         return layout_components("default")
+    return _add_referenced_leaves(_ensure_board_referenced(components))
 
-    referenced = _referenced_child_ids(prepared)
-    if "board" not in referenced:
-        root = by_id["root"]
-        if isinstance(root.get("children"), list):
-            root["children"].append("board")
-            referenced.add("board")
-        else:
-            previous_root_copy = copy.deepcopy(root)
-            previous_root_copy["id"] = "custom_header"
-            prepared.append(previous_root_copy)
-            by_id["root"] = {
-                "id": "root",
-                "component": "Column",
-                "children": ["custom_header", "board"],
-                "align": "stretch",
-            }
-            for idx, comp in enumerate(prepared):
-                if comp["id"] == "root":
-                    prepared[idx] = by_id["root"]
-                    break
-            referenced.update({"custom_header", "board"})
 
-    leaf_by_id = {leaf["id"]: leaf for leaf in _bound_leaf_components()}
-    added_missing = True
-    while added_missing:
-        added_missing = False
-        for ref_id in list(referenced):
-            if ref_id in leaf_by_id and ref_id not in by_id:
-                leaf = copy.deepcopy(leaf_by_id[ref_id])
-                prepared.append(leaf)
-                by_id[ref_id] = leaf
-                referenced.update(_referenced_child_ids([leaf]))
-                added_missing = True
+def custom_layout_error(custom_components: list[Any]) -> str | None:
+    """Why the client would refuse a model layout, or None if it would render it.
 
-    return prepared
+    The client's renderer rejects a whole `updateComponents` message for one
+    unknown property or enum value, so the model's components are checked
+    against the Basic Catalog the same way. The agent adds the rest.
+    """
+    components = _model_components(custom_components)
+    if not any(c["id"] == "root" for c in components):
+        return (
+            'No component has the id "root" and a type from '
+            + ", ".join(sorted(CUSTOM_LAYOUT_COMPONENTS))
+            + "."
+        )
+    for component in components:
+        try:
+            _BASIC_CATALOG_VALIDATOR.validate_component(component)
+        except A2uiError as error:
+            return str(error)
+    return None
 
 
 def board_surface_messages(

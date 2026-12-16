@@ -155,10 +155,10 @@ async function findLowContrastElements(frame: Frame) {
 }
 
 /**
- * The four communication channels of the README, each as one CUJ, run
+ * The five communication channels of the README, each as one CUJ, run
  * against the scripted agent so the storyline is deterministic.
  */
-test.describe('Kanban showcase: the four communication channels', () => {
+test.describe('Kanban showcase: the five communication channels', () => {
   test.beforeEach(async ({request, page}) => {
     const response = await request.post(MCP_RESET_URL);
     expect(response.ok()).toBe(true);
@@ -207,12 +207,7 @@ test.describe('Kanban showcase: the four communication channels', () => {
     await expect(todoColumn.locator('li.card').last()).toHaveAttribute('data-task-id', 't2');
     await expect(todoColumn.locator('li.card[data-task-id="t2"]')).toContainText('Write docs');
     await expect(reviewColumn.locator('li.card[data-task-id="t2"]')).toHaveCount(0);
-
-    const movedCard = todoColumn.locator('li.card[data-task-id="t2"]');
-    const animated = await movedCard.evaluate(
-      el => el.classList.contains('moving') || el.getAnimations().length > 0,
-    );
-    expect(animated).toBe(true);
+    // render.test.ts checks the move animation; here it may already be over.
 
     // The debug pane shows this channel hop by hop: each panel records the literal messages of one
     // protocol layer, and the checks below follow the turn from the user's click down to the iframe.

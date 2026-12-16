@@ -107,6 +107,12 @@ export function createBoardApp(root: HTMLElement, options: BoardAppOptions = {})
   );
   const sender = app as unknown as ExtensionSender;
   let state: ViewState = {board: null, selectedTaskId: null, filter: null};
+  /**
+   * Counts the boards shown so far. A move remembers the count of its
+   * optimistic board and applies the server's answer, or rolls back, only
+   * while nothing newer has arrived: a later move or a board from the host.
+   */
+  let boardGeneration = 0;
 
   const handlers = {
     onSelect: (taskId: string) => select(taskId),
@@ -145,6 +151,7 @@ export function createBoardApp(root: HTMLElement, options: BoardAppOptions = {})
     if (!board || sameBoard(board, state.board)) {
       return;
     }
+    boardGeneration++;
     setState({...state, board});
   }
 
@@ -175,6 +182,8 @@ export function createBoardApp(root: HTMLElement, options: BoardAppOptions = {})
       return;
     }
     const optimistic = moveCard(board, taskId, toColumn, index);
+    const moveGeneration = ++boardGeneration;
+    const isLatest = () => boardGeneration === moveGeneration;
     setState({...state, board: optimistic});
     publishBoard(optimistic);
 
@@ -185,18 +194,23 @@ export function createBoardApp(root: HTMLElement, options: BoardAppOptions = {})
         arguments: {taskId, toColumn, ...(index !== undefined ? {index} : {})},
       });
     } catch (error) {
-      applyBoard(board);
-      publishBoard(board);
+      if (isLatest()) {
+        applyBoard(board);
+        publishBoard(board);
+      }
       throw error;
     }
     const confirmed = boardFromToolResult(result);
     if (result.isError || !confirmed) {
-      // The server refused the move: fall back to what it has.
-      applyBoard(board);
-      publishBoard(board);
+      // The server refused the move: fall back to what it has, unless a newer
+      // board has replaced the optimistic one meanwhile.
+      if (isLatest()) {
+        applyBoard(board);
+        publishBoard(board);
+      }
       return;
     }
-    if (!sameBoard(confirmed, optimistic)) {
+    if (isLatest() && !sameBoard(confirmed, optimistic)) {
       applyBoard(confirmed);
       publishBoard(confirmed);
     }

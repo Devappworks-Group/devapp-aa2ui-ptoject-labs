@@ -22,6 +22,7 @@ produce A2UI JSON itself.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Any, Callable, MutableMapping
@@ -33,11 +34,11 @@ from google.adk.sessions import InMemorySessionService
 from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
-from a2ui_messages import normalize_layout_name
+from a2ui_messages import custom_layout_error, normalize_layout_name
 from board_actions import BoardActions
 from kanban_mcp import BoardClient, McpToolError
 from prompts import INSTRUCTION
-from turns import TurnInput, TurnOutput
+from turns import TURN_FAILED_TEXT, TurnInput, TurnOutput
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,14 @@ def build_tools(
     emit: Callable[[str, list[dict[str, Any]]], None],
 ) -> list[Any]:
     """The ADK function tools of the agent, closed over the board actions."""
+
+    # ADK can run the tool calls of one model step in parallel. One board action
+    # at a time per session keeps two of them from both opening the surface,
+    # while other sessions go on.
+    session_locks: dict[str, asyncio.Lock] = {}
+
+    def _lock(tool_context: ToolContext) -> asyncio.Lock:
+        return session_locks.setdefault(tool_context.session.id, asyncio.Lock())
 
     def _state(tool_context: ToolContext) -> MutableMapping[str, Any]:
         # Session-scoped and persisted by ADK, which is where the surface state belongs.
@@ -67,7 +76,8 @@ def build_tools(
             "tabs", or "split").
         """
         state = _state(tool_context)
-        board, output = await actions.show_board(state, layout=layout)
+        async with _lock(tool_context):
+            board, output = await actions.show_board(state, layout=layout)
         _stash(tool_context, output)
         return {
             "status": "The board is now displayed to the user.",
@@ -104,17 +114,22 @@ def build_tools(
         if components_json.strip():
             try:
                 parsed = json.loads(components_json)
-                if isinstance(parsed, list):
-                    custom_components = [
-                        item for item in parsed if isinstance(item, dict)
-                    ]
             except json.JSONDecodeError as error:
                 return {"error": f"Invalid components_json: {error}"}
-        output = await actions.update_layout(
-            _state(tool_context),
-            layout=layout,
-            custom_components=custom_components,
-        )
+            if not isinstance(parsed, list):
+                return {"error": "components_json must be a JSON array."}
+            custom_components = [item for item in parsed if isinstance(item, dict)]
+            # Check before anything is sent: the client drops the whole message
+            # for one invalid component, so the model has to fix it and retry.
+            problem = custom_layout_error(custom_components)
+            if problem is not None:
+                return {"error": f"The client would not render this layout: {problem}"}
+        async with _lock(tool_context):
+            output = await actions.update_layout(
+                _state(tool_context),
+                layout=layout,
+                custom_components=custom_components,
+            )
         _stash(tool_context, output)
         chosen = "custom" if custom_components else normalize_layout_name(layout)
         return {
@@ -181,7 +196,10 @@ def build_tools(
         tool_context: ToolContext, tool: str, arguments: dict[str, Any]
     ) -> dict[str, Any]:
         try:
-            board, output = await actions.mutate(_state(tool_context), tool, arguments)
+            async with _lock(tool_context):
+                board, output = await actions.mutate(
+                    _state(tool_context), tool, arguments
+                )
         except McpToolError as error:
             return {"error": str(error)}
         _stash(tool_context, output)
@@ -223,6 +241,9 @@ class GeminiKanbanAgent:
     def __init__(self, mcp: BoardClient, model: str):
         self._session_service = InMemorySessionService()
         self._pending_messages: dict[str, list[dict[str, Any]]] = {}
+        # One turn at a time per session: an overlapping turn would clear or take
+        # the pending messages of the one before it.
+        self._session_locks: dict[str, asyncio.Lock] = {}
 
         def emit(session_id: str, messages: list[dict[str, Any]]) -> None:
             self._pending_messages.setdefault(session_id, []).extend(messages)
@@ -240,6 +261,11 @@ class GeminiKanbanAgent:
         )
 
     async def run(self, turn: TurnInput) -> TurnOutput:
+        lock = self._session_locks.setdefault(turn.session_id, asyncio.Lock())
+        async with lock:
+            return await self._run(turn)
+
+    async def _run(self, turn: TurnInput) -> TurnOutput:
         session = await self._session_service.get_session(
             app_name=APP_NAME, user_id=USER_ID, session_id=turn.session_id
         )
@@ -249,17 +275,27 @@ class GeminiKanbanAgent:
             )
         self._pending_messages.pop(turn.session_id, None)
         output = TurnOutput()
-        async for event in self._runner.run_async(
-            user_id=USER_ID,
-            session_id=turn.session_id,
-            new_message=types.Content(
-                role="user", parts=[types.Part.from_text(text=turn_prompt(turn))]
-            ),
-        ):
-            if event.is_final_response() and event.content and event.content.parts:
-                for part in event.content.parts:
-                    if part.text and not part.thought:
-                        output.texts.append(part.text)
+        try:
+            async for event in self._runner.run_async(
+                user_id=USER_ID,
+                session_id=turn.session_id,
+                new_message=types.Content(
+                    role="user", parts=[types.Part.from_text(text=turn_prompt(turn))]
+                ),
+            ):
+                if event.is_final_response() and event.content and event.content.parts:
+                    for part in event.content.parts:
+                        if part.text and not part.thought:
+                            output.texts.append(part.text)
+        except Exception:
+            pending = self._pending_messages.pop(turn.session_id, [])
+            if not pending:
+                raise
+            # A tool already changed the surface, and the session state says so
+            # (`kanban:surface_open`): the client has to get those messages, or
+            # later turns would update a surface it never created.
+            logger.exception("Turn failed after a tool changed the surface")
+            return TurnOutput(texts=[TURN_FAILED_TEXT], a2ui_messages=pending)
         output.a2ui_messages.extend(self._pending_messages.pop(turn.session_id, []))
         if not output.texts and not output.a2ui_messages:
             output.texts.append(

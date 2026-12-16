@@ -526,6 +526,80 @@ describe('KanbanHost', () => {
     lonely.processor.dispose();
   });
 
+  it('stays busy until every overlapping turn is answered', async () => {
+    const answers: Array<(reply: AgentReply) => void> = [];
+    const slow: AgentClient = {
+      send: () => new Promise<AgentReply>(resolve => answers.push(resolve)),
+    };
+    const overlapping = new KanbanHost({
+      agent: slow,
+      getMcpClientForTool: singleServerResolver(async () => ({}) as McpToolClient),
+    });
+    const first = overlapping.sendUserText('first');
+    const second = overlapping.sendUserText('second');
+    expect(overlapping.isBusy).toBe(true);
+
+    answers[0]({texts: ['one'], a2uiMessages: []});
+    await first;
+    expect(overlapping.isBusy).toBe(true);
+
+    answers[1]({texts: ['two'], a2uiMessages: []});
+    await second;
+    expect(overlapping.isBusy).toBe(false);
+    overlapping.processor.dispose();
+  });
+
+  it('applies overlapping replies in the order the turns were sent', async () => {
+    const answers: Array<(reply: AgentReply) => void> = [];
+    const slow: AgentClient = {
+      send: () => new Promise<AgentReply>(resolve => answers.push(resolve)),
+    };
+    const overlapping = new KanbanHost({
+      agent: slow,
+      getMcpClientForTool: singleServerResolver(async () => ({}) as McpToolClient),
+    });
+    const first = overlapping.sendUserText('first');
+    const second = overlapping.sendUserText('second');
+
+    // The newer turn is answered first: its reply waits for the older one.
+    answers[1]({texts: ['two'], a2uiMessages: []});
+    await second;
+    expect(overlapping.entries.map(entry => entry.text)).toEqual(['first', 'second']);
+
+    answers[0]({texts: ['one'], a2uiMessages: []});
+    await first;
+    expect(overlapping.entries.map(entry => entry.text)).toEqual(['first', 'second', 'one', 'two']);
+    overlapping.processor.dispose();
+  });
+
+  it('applies the later replies when an earlier one fails to apply', async () => {
+    const answers: Array<(reply: AgentReply) => void> = [];
+    const slow: AgentClient = {
+      send: () => new Promise<AgentReply>(resolve => answers.push(resolve)),
+    };
+    const overlapping = new KanbanHost({
+      agent: slow,
+      getMcpClientForTool: singleServerResolver(async () => ({}) as McpToolClient),
+    });
+    const first = overlapping.sendUserText('first');
+    const second = overlapping.sendUserText('second');
+
+    answers[1]({texts: ['two'], a2uiMessages: []});
+    // Updating a surface that was never created makes the renderer throw.
+    answers[0]({
+      texts: ['one'],
+      a2uiMessages: [
+        {version: '1.0', updateComponents: {surfaceId: 'missing', components: []}},
+      ] as AgentReply['a2uiMessages'],
+    });
+    await Promise.all([first, second]);
+
+    const texts = overlapping.entries.map(entry => entry.text);
+    expect(texts[2]).toMatch(/^Agent error: /);
+    expect(texts.slice(3)).toEqual(['two']);
+    overlapping.processor.dispose();
+  });
+
   it('dynamically updates the surface layout with Basic Catalog components wrapping McpApp', async () => {
     agent.reply({
       texts: ['Updated the surface to use Basic Catalog Tabs.'],
@@ -610,8 +684,12 @@ describe('KanbanHost', () => {
     expect(host.lastWriter['board']).toBe('app');
     expect(summarizeDebugPayload(hostReply)).toBe('rpc response #1');
 
+    const movedBoard = seedBoard();
     const fakeClient = {
-      request: async () => ({content: [{type: 'text', text: 'moved'}]}),
+      request: async () => ({
+        content: [{type: 'text', text: 'moved'}],
+        structuredContent: movedBoard,
+      }),
       readResource: async () => ({contents: []}),
       listTools: async () => ({tools: []}),
     } as unknown as McpToolClient;
@@ -631,9 +709,15 @@ describe('KanbanHost', () => {
       },
       {
         direction: 'server-to-host',
-        payload: {method: 'tools/call', result: {content: [{type: 'text', text: 'moved'}]}},
+        payload: {
+          method: 'tools/call',
+          name: 'move_task',
+          result: {content: [{type: 'text', text: 'moved'}], structuredContent: movedBoard},
+        },
       },
     ]);
+    // The app wrote the board it moved; the move_task result that carries it doesn't count.
+    expect(host.lastWriter['board']).toBe('app');
     expect(summarizeDebugPayload(host.debugLog['mcp-server'][1].payload)).toBe('tools/call result');
     expect(await resolver('move_task')).toBe(client);
 
@@ -651,6 +735,29 @@ describe('KanbanHost', () => {
     expect(host.kanbanDataModel()).not.toBeNull();
 
     detach();
+  });
+
+  it('puts the frame postMessage back when the debugger detaches', () => {
+    const original = () => {};
+    const frame = {postMessage: original} as unknown as Window;
+    const listeners: Array<(event: MessageEvent) => void> = [];
+    const hostWindow = {
+      addEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.push(fn),
+      removeEventListener: () => {},
+    } as unknown as Window;
+    const appMsg = {jsonrpc: '2.0', id: 1, method: 'ui/initialize', params: {}};
+
+    const detachFirst = host.attachMcpFrameDebugger(hostWindow);
+    const detachSecond = host.attachMcpFrameDebugger(hostWindow);
+    for (const listener of listeners) {
+      listener({source: frame, data: appMsg} as MessageEvent);
+    }
+    expect(frame.postMessage).not.toBe(original);
+
+    detachFirst();
+    expect(frame.postMessage).not.toBe(original);
+    detachSecond();
+    expect(frame.postMessage).toBe(original);
   });
 
   it('records literal A2A requests and responses between the host and the agent', async () => {

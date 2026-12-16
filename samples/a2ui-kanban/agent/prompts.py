@@ -38,7 +38,10 @@ Tools:
     (`weight: 1`) next to the `board` `Card` (`weight: 3`).
   Or pass `components_json` with a custom JSON array of Basic Catalog components
   starting at `{"id": "root", ...}` that references `"board"` (and optionally
-  `"todo_count"`, `"wip_badge"`, `"done_count"`, `"selection_text"`).
+  `"todo_count"`, `"wip_badge"`, `"done_count"`, `"selection_text"`). A `Text`
+  shows a literal string or a `{"@path": ...}` binding: function calls (`@call`)
+  and actions are dropped. If the tool returns an `error`, fix the components
+  and call it again.
 - `list_board`: the canonical board (columns, WIP limits, cards with assignee and
   due date). Use it before answering questions about who owns what or what is
   left, and after the board app reports a move.

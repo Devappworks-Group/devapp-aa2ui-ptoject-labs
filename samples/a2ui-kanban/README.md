@@ -5,20 +5,17 @@ This sample pairs an MCP server that serves a drag-and-drop Kanban board as an M
 The three services run as separate processes:
 
 - `mcp-server/` (`http://localhost:8788/mcp`) holds the in-memory board, exposes the `list_board`, `move_task`, `create_task`, `assign_task`, and `open_board` tools over Streamable HTTP, and serves the bundled board app (`text/html;profile=mcp-app`).
-- `agent/` (`http://localhost:10007`) is a Python ADK and A2A agent that connects to the MCP server as an MCP client and streams A2UI v1.0 messages (`createSurface`, `updateComponents`, `updateDataModel`) to the chat host. Setting `KANBAN_AGENT=scripted` runs a deterministic intent matcher for the walkthrough without an API key.
+- `agent/` (`http://localhost:10007`) is a Python ADK and A2A agent that connects to the MCP server as an MCP client and sends A2UI v1.0 messages (`createSurface`, `updateComponents`, `updateDataModel`) to the chat host in its replies. Setting `KANBAN_AGENT=scripted` runs a deterministic intent matcher for the walkthrough without an API key.
 - `client/` (`http://localhost:5173`) is a Lit chat host that registers `basicCatalog` and `mcpCatalog`, connects `callMcpTool` to the MCP server, evaluates declarative `@a2ui/catalog-mcp` function bindings (`callMcpTool`, `transformData`, `updateDataModel`) on the surface, and forwards `a2ui.mcpAppMessage` actions and the surface data model to the agent.
 
 ## Running the sample
 
-First, build the monorepo packages that `@a2ui/catalog-mcp` depends on from the repository root, then install the community workspace dependencies:
+The MCP server and the chat host are separate Yarn projects. Install the dependencies of each:
 
 ```bash
-yarn install
-yarn workspace @a2ui/catalog-mcp run build
-yarn workspace @a2ui/lit run build
-
-cd samples/community
-yarn install
+cd samples/a2ui-kanban
+(cd mcp-server && yarn install)
+(cd client && yarn install)
 ```
 
 ### Terminal 1: Start the MCP server
@@ -26,7 +23,7 @@ yarn install
 Build the TypeScript server and the single-file board app bundle, then start the Streamable HTTP server on port 8788:
 
 ```bash
-cd samples/community/mcp/a2ui-kanban/mcp-server
+cd samples/a2ui-kanban/mcp-server
 yarn build
 yarn start
 ```
@@ -36,9 +33,9 @@ yarn start
 Run the Python A2A agent on port 10007 with a Gemini API key, or pass `KANBAN_AGENT=scripted` to run without a model:
 
 ```bash
-cd samples/community/mcp/a2ui-kanban/agent
+cd samples/a2ui-kanban/agent
 export GEMINI_API_KEY="your-api-key"   # or use KANBAN_AGENT=scripted
-uv run .
+uv run python .
 ```
 
 ### Terminal 3: Start the chat host
@@ -46,15 +43,17 @@ uv run .
 Copy the sandbox proxy assets and start the Vite development server on port 5173:
 
 ```bash
-cd samples/community/mcp/a2ui-kanban/client
+cd samples/a2ui-kanban/client
 yarn dev
 ```
 
-Open `http://localhost:5173` in a browser. You can override the backend URLs with `?mcp_url=http://localhost:8788/mcp&agent_url=http://localhost:10007`.
+Open `http://localhost:5173` in a browser. You can point the chat host at other local backends with `?mcp_url=http://localhost:8788/mcp&agent_url=http://localhost:10007`. The query string takes only URLs on this machine or on the page's host; set `VITE_MCP_URL` and `VITE_AGENT_URL` for any others.
+
+The services listen on this machine only: the agent and the MCP server on `127.0.0.1`, and the chat host on `localhost`. The agent and the MCP server also answer browser requests only from the chat host's origins, `http://localhost:5173` and `http://127.0.0.1:5173`, and refuse requests from other origins with `403`. To allow other origins, set `KANBAN_ALLOWED_ORIGINS` to a comma-separated list of them when you start the agent and the MCP server. To listen on another address, pass `--host` to the agent (`uv run python . --host 0.0.0.0`) and to the chat host (`yarn dev --host`), and set `HOST` for the MCP server.
 
 ## Communication channels
 
-The sample exercises four paths between the agent, the embedded MCP App, and the surrounding A2UI surface:
+The sample exercises five paths between the agent, the embedded MCP App, and the surrounding A2UI surface:
 
 1. Agent to MCP App control (`updateDataModel` to `ui/notifications/data-model-update`). When the agent calls `move_task` or `create_task` on the MCP server, it emits an `updateDataModel` message writing the returned board to `/kanban/board`. Because the `McpApp` binds `data.paths.board` to `/kanban/board`, the host sends `ui/notifications/data-model-update` to the iframe and the board re-renders in place.
 2. Agent reading MCP App state (`ui/update-model-context` to the turn data model). Selecting a card or changing the assignee filter inside the board app calls `app.updateModelContext` with the selection, active filter, and column counts. `McpApp` writes those values to `/kanban/modelContext` and `/kanban/selection`, and the chat host attaches the surface data model to the next user turn so the agent can answer questions about the current view.
@@ -76,10 +75,10 @@ The sample exercises four paths between the agent, the embedded MCP App, and the
 ## Running the tests
 
 ```bash
-cd samples/community/mcp/a2ui-kanban/mcp-server && yarn test
-cd samples/community/mcp/a2ui-kanban/client && yarn test
-cd samples/community/mcp/a2ui-kanban/client && yarn test:e2e
-cd samples/community/mcp/a2ui-kanban/agent && uv run pytest
+(cd samples/a2ui-kanban/mcp-server && yarn test)
+(cd samples/a2ui-kanban/client && yarn test)
+(cd samples/a2ui-kanban/client && yarn test:e2e)
+(cd samples/a2ui-kanban/agent && uv run pytest)
 ```
 
-The Playwright suite in `client/e2e/` starts the MCP server, the scripted agent (no model) and the chat host unless they are already running, and drives the four communication channels above end to end. The `kanban-e2e` job of `.github/workflows/community_code.yml` runs it on every pull request that touches the sample or the catalog packages it depends on.
+The Playwright suite in `client/e2e/` starts the MCP server, the scripted agent (no model) and the chat host unless they are already running, and drives the five communication channels above end to end. The `kanban-e2e` job of [presubmit-mcp-samples.yml](../../.github/workflows/presubmit-mcp-samples.yml) runs it on every pull request that touches the sample.

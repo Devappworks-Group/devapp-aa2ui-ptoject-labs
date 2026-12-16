@@ -16,8 +16,8 @@
 
 Both the agent and the board app mutate the board through the same MCP tools,
 so the server stays the single source of truth. This module is the agent's
-side of it; `tools.py` wraps it for the LLM and `scripted.py` drives it
-directly.
+side of it; `build_tools` in `agent.py` wraps it for the LLM and `scripted.py`
+drives it directly.
 """
 
 from __future__ import annotations

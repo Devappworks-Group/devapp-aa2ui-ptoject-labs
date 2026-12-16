@@ -204,6 +204,37 @@ describe('renderBoard', () => {
     expect(done.classList.contains('drop-target')).toBe(false);
   });
 
+  /** Lays the rendered cards of `list` out 100px apart, then drops `taskId` at `clientY`. */
+  function dropAt(list: HTMLElement, taskId: string, clientY: number): void {
+    list.querySelectorAll<HTMLElement>('li.card').forEach((card, i) => {
+      card.getBoundingClientRect = () => ({top: i * 100, height: 100}) as DOMRect;
+    });
+    const drop = new Event('drop', {bubbles: true, cancelable: true}) as DragEvent;
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: {types: ['application/x-kanban-task'], getData: () => taskId},
+    });
+    Object.defineProperty(drop, 'clientY', {value: clientY});
+    list.dispatchEvent(drop);
+  }
+
+  it('counts the cards that the assignee filter hides in the drop index', () => {
+    const h = handlers();
+    renderBoard(root, {board: seedBoard(), selectedTaskId: null, filter: 'Ana'}, h);
+    const review = root.querySelector<HTMLElement>('.column[data-column-id="review"] ul.cards')!;
+    // Only t7 shows; Review is t2 (Ben), t6 (Chloe), t7 (Ana).
+    dropAt(review, 't5', 10);
+    expect(h.onMove).toHaveBeenCalledWith('t5', 'review', 2);
+  });
+
+  it('leaves the dragged card out of the drop index within its own column', () => {
+    const h = handlers();
+    renderBoard(root, {board: seedBoard(), selectedTaskId: null, filter: null}, h);
+    const review = root.querySelector<HTMLElement>('.column[data-column-id="review"] ul.cards')!;
+    // t2 at 0, t6 at 100, t7 at 200: the pointer at 220 is above t7.
+    dropAt(review, 't2', 220);
+    expect(h.onMove).toHaveBeenCalledWith('t2', 'review', 1);
+  });
+
   it('animates cards that move across columns with FLIP keyframes', () => {
     const h = handlers();
     renderBoard(root, {board: seedBoard(), selectedTaskId: null, filter: null}, h);

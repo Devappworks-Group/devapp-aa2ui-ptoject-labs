@@ -21,6 +21,7 @@ the demo and the client tests run without an API key. It exercises the same
 
 from __future__ import annotations
 
+import asyncio
 import re
 from typing import Any
 
@@ -97,11 +98,19 @@ class ScriptedKanbanAgent:
     def __init__(self, mcp: BoardClient):
         self._actions = BoardActions(mcp)
         self._sessions: dict[str, dict[str, Any]] = {}
+        # One turn at a time per session, like the Gemini agent: two turns would
+        # otherwise share the session state halfway through.
+        self._session_locks: dict[str, asyncio.Lock] = {}
 
     def _state(self, session_id: str) -> dict[str, Any]:
         return self._sessions.setdefault(session_id, {})
 
     async def run(self, turn: TurnInput) -> TurnOutput:
+        lock = self._session_locks.setdefault(turn.session_id, asyncio.Lock())
+        async with lock:
+            return await self._run(turn)
+
+    async def _run(self, turn: TurnInput) -> TurnOutput:
         state = self._state(turn.session_id)
         event = turn.app_event()
         if event is not None:

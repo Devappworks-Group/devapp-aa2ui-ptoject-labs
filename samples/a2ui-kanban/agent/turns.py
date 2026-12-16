@@ -51,6 +51,11 @@ class TurnInput:
         return None
 
 
+# The reply to a turn that failed. The details stay in the agent log: an
+# exception can carry internal URLs or raw responses from the model provider.
+TURN_FAILED_TEXT = "Something went wrong on my side; see the agent log for details."
+
+
 @dataclass
 class TurnOutput:
     """What an agent produced for one turn."""

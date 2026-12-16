@@ -22,7 +22,13 @@ import {after, before, describe, it} from 'node:test';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
 import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {KanbanBoard, type Board} from './board.js';
-import {BOARD_RESOURCE_URI, createHttpServer, MCP_PATH, RESET_PATH} from './server.js';
+import {
+  BOARD_RESOURCE_URI,
+  createHttpServer,
+  DEFAULT_ALLOWED_ORIGINS,
+  MCP_PATH,
+  RESET_PATH,
+} from './server.js';
 
 const APP_HTML = '<!doctype html><html><body>board</body></html>';
 
@@ -108,5 +114,30 @@ describe('Kanban MCP server over Streamable HTTP', () => {
       inProgress?.cards.map(card => card.id),
       ['t1', 't5'],
     );
+  });
+
+  it('allows browser calls from the chat host origins only', async () => {
+    const preflight = (origin: string) =>
+      fetch(new URL(MCP_PATH, baseUrl), {method: 'OPTIONS', headers: {Origin: origin}});
+    for (const origin of DEFAULT_ALLOWED_ORIGINS) {
+      const response = await preflight(origin);
+      assert.equal(response.headers.get('access-control-allow-origin'), origin);
+    }
+    const other = await preflight('https://example.com');
+    assert.equal(other.status, 403);
+    assert.equal(other.headers.get('access-control-allow-origin'), null);
+  });
+
+  it('refuses a simple POST /reset from another origin', async () => {
+    await client.callTool({name: 'move_task', arguments: {taskId: 't1', toColumn: 'done'}});
+    const response = await fetch(new URL(RESET_PATH, baseUrl), {
+      method: 'POST',
+      headers: {Origin: 'https://example.com'},
+    });
+    assert.equal(response.status, 403);
+    const listed = await client.callTool({name: 'list_board', arguments: {}});
+    const done = (listed.structuredContent as Board).columns.find(column => column.id === 'done');
+    assert.ok(done?.cards.some(card => card.id === 't1'));
+    await fetch(new URL(RESET_PATH, baseUrl), {method: 'POST'});
   });
 });
